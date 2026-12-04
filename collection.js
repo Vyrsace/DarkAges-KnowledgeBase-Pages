@@ -1,0 +1,251 @@
+/** Read and query the versioned collection published as static files. */
+const dataRoot = new URL("./data/v1/", import.meta.url);
+const activeResearch = new Set(["open", "ready", "waiting", "triage"]);
+
+function normalized(value) {
+  return String(value).normalize("NFKC").replaceAll("’", "'").toLowerCase()
+    .replaceAll("ß", "ss").replaceAll("ς", "σ").trim().replace(/\s+/gu, " ");
+}
+
+function phrase(value) {
+  return (normalized(value).match(/[\p{L}\p{N}]+/gu) || []).join(" ");
+}
+
+function bucketFor(value, buckets) {
+  let hash = 2166136261;
+  for (const char of value) hash = Math.imul(hash ^ char.codePointAt(0), 16777619);
+  return ((hash >>> 0) % buckets).toString(16).padStart(2, "0");
+}
+
+function readValues(value, fields) {
+  if (Array.isArray(value)) return value.flatMap(item => readValues(item, fields));
+  if (value == null) return [];
+  if (!fields.length) return [value];
+  const [key, ...remaining] = fields;
+  return typeof value === "object" && Object.hasOwn(value, key) ? readValues(value[key], remaining) : [];
+}
+
+function parseFilter(expression) {
+  const position = expression.indexOf("=");
+  if (position < 1 || position === expression.length - 1) throw new Error("Use field=value for each filter.");
+  return [expression.slice(0, position).trim(), normalized(expression.slice(position + 1))];
+}
+
+function optionBounds(query, where, limit, offset) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0) {
+    throw new Error("Limit must be 1–100 and offset must be zero or higher.");
+  }
+  if (query.length > 400 || where.length > 12 || where.some(expression => expression.length > 200)) {
+    throw new Error("Use a query of up to 400 characters and up to twelve short filters.");
+  }
+}
+
+export class Collection {
+  constructor(root = dataRoot) {
+    this.root = new URL(root, import.meta.url);
+    this.cache = new Map();
+  }
+
+  load(path) {
+    if (!this.cache.has(path)) {
+      const request = fetch(new URL(path, this.root)).then(async response => {
+        if (!response.ok) throw new Error("A collection file could not be loaded.");
+        if (!path.endsWith(".gz")) return response.json();
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        // Some static servers set Content-Encoding on a gzip file, which fetch already decodes.
+        if (bytes[0] !== 31 || bytes[1] !== 139) return new Response(bytes).json();
+        return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).json();
+      }).catch(error => {
+        this.cache.delete(path);
+        throw error;
+      });
+      this.cache.set(path, request);
+    }
+    return this.cache.get(path);
+  }
+
+  manifest() { return this.load("manifest.json"); }
+  coverage() { return this.load("coverage.json"); }
+
+  async collectionInfo(kind) {
+    const manifest = await this.manifest();
+    if (!Object.hasOwn(manifest.collections, kind)) throw new Error("Choose a collection from the index.");
+    return manifest.collections[kind];
+  }
+
+  async lookupOffset(kind, identity) {
+    await this.collectionInfo(kind);
+    const identities = await this.load(`ids/${kind}.json.gz`);
+    return identities.findIndex(id => String(id) === String(identity));
+  }
+
+  async chunkItem(folder, kind, offset) {
+    const { chunk_size: size } = await this.manifest();
+    const chunk = await this.load(`${folder}/${kind}/${Math.floor(offset / size)}.json.gz`);
+    return chunk[offset % size];
+  }
+
+  async get(kind, identity) {
+    const offset = await this.lookupOffset(kind, identity);
+    return offset < 0 ? null : this.chunkItem("records", kind, offset);
+  }
+
+  async article(kind, identity) {
+    const offset = await this.lookupOffset(kind, identity);
+    return offset < 0 ? null : this.chunkItem("articles", kind, offset);
+  }
+
+  async rank(query, manifest, kind) {
+    const normalizedQuery = phrase(query);
+    const stop = new Set(manifest.stop_words);
+    const topical = normalizedQuery.replace(/\b(?:went|go|goes) through\b/g, "");
+    const terms = [...new Set(topical.split(" ").filter(term => term && !stop.has(term)))].slice(0, 24);
+    if (!normalizedQuery) return new Map();
+    const exactTerms = new Set([`=${normalizedQuery}`]);
+    if (terms.length) exactTerms.add(`=${terms.join(" ")}`);
+    const keys = [...terms, ...exactTerms];
+    const postings = await Promise.all(keys.map(async term => {
+      const bucket = await this.load(`terms/${bucketFor(term, manifest.term_buckets)}.json.gz`);
+      return Object.hasOwn(bucket, term) ? bucket[term] : [];
+    }));
+    const ranges = Object.entries(manifest.collections);
+    const total = ranges.reduce((sum, [, group]) => sum + group.count, 0);
+    const restricted = kind ? manifest.collections[kind] : null;
+    const scores = new Map();
+    function candidate(document) {
+      if (restricted && (document < restricted.start || document >= restricted.start + restricted.count)) return null;
+      if (!scores.has(document)) scores.set(document, { score: 0, matches: 0, alias: 0 });
+      return scores.get(document);
+    }
+    for (let index = 0; index < keys.length; index++) {
+      const exact = exactTerms.has(keys[index]);
+      const rarity = Math.log(1 + total / Math.max(1, postings[index].length));
+      for (const hit of postings[index]) {
+        const document = Math.floor(hit / 128);
+        const entry = candidate(document);
+        if (!entry) continue;
+        entry.score += exact ? (hit % 128) * 4 : (hit % 128) * rarity;
+        if (!exact) entry.matches++;
+      }
+    }
+    const aliases = await this.load("aliases.json.gz");
+    for (const [wording, documents] of Object.entries(aliases)) {
+      if (!` ${normalizedQuery} `.includes(` ${wording} `)) continue;
+      const boost = 30 + Math.min(wording.split(" ").length * 15, 100);
+      for (const document of documents) {
+        const entry = candidate(document);
+        if (entry) entry.alias = Math.max(entry.alias, boost);
+      }
+    }
+    const glossary = /^(what is|what are|define|meaning of)\b/.test(normalizedQuery);
+    const howTo = /\b(how (do|can)|where (can|do) i|walk me through)\b/.test(normalizedQuery);
+    const source = /\b(where can i read|what sources|which sources|where was .* published)\b/.test(normalizedQuery);
+    for (const [document, entry] of scores) {
+      const [group, range] = ranges.find(([, span]) => document >= span.start && document < span.start + span.count);
+      const intent = (glossary && group === "glossary") || (howTo && ["guides", "workflows"].includes(group))
+        || (source && ["library-works", "sources", "archive-sources"].includes(group));
+      entry.kind = group;
+      entry.offset = document - range.start;
+      entry.score += entry.alias + (entry.matches === terms.length && terms.length > 1 ? 22 : 0) + (intent ? 34 : 0);
+    }
+    return scores;
+  }
+
+  async indexedConditions(kind, conditions, manifest) {
+    if (!conditions.length) return { matching: null, scan: [] };
+    const indexed = new Set(manifest.collections[kind].indexed_filters);
+    const index = await this.load(`filters/${kind}.json.gz`);
+    let matching = null;
+    const scan = [];
+    for (const [field, value] of conditions) {
+      if (!indexed.has(field)) {
+        scan.push([field.split("."), value]);
+        continue;
+      }
+      const terms = Object.hasOwn(index, field) ? index[field] : {};
+      const postings = Object.hasOwn(terms, value) ? terms[value] : [];
+      matching = new Set(matching === null ? postings : postings.filter(offset => matching.has(offset)));
+    }
+    return { matching, scan };
+  }
+
+  async resultSet(query, { kind, where = [], limit, offset, openOnly = false }) {
+    optionBounds(query, where, limit, offset);
+    const manifest = await this.manifest();
+    const info = kind ? await this.collectionInfo(kind) : null;
+    const conditions = where.map(parseFilter);
+    let { matching, scan } = await this.indexedConditions(kind, conditions, manifest);
+    if (openOnly) {
+      const statuses = (await this.load(`filters/${kind}.json.gz`)).status || {};
+      const allowed = [...activeResearch].flatMap(status => statuses[status] || []);
+      matching = new Set(matching === null ? allowed : allowed.filter(index => matching.has(index)));
+    }
+    let candidates;
+    if (query.trim()) {
+      const ranks = await this.rank(query, manifest, kind);
+      candidates = [...ranks.values()].sort((a, b) => b.score - a.score || a.kind.localeCompare(b.kind) || a.offset - b.offset);
+    } else if (info) {
+      const indices = matching === null ? Array.from({ length: info.count }, (_, index) => index) : [...matching].sort((a, b) => a - b);
+      candidates = indices.map(index => ({ kind, offset: index }));
+    } else {
+      candidates = [];
+    }
+    if (matching !== null) candidates = candidates.filter(entry => matching.has(entry.offset));
+    if (scan.length) {
+      // Less common fields still work with the same exact-value semantics, reading the relevant chunks.
+      const filtered = [];
+      for (let start = 0; start < candidates.length; start += manifest.chunk_size * 4) {
+        const batch = candidates.slice(start, start + manifest.chunk_size * 4);
+        const rows = await Promise.all(batch.map(entry => this.chunkItem("records", entry.kind, entry.offset)));
+        for (let index = 0; index < rows.length; index++) {
+          const row = rows[index];
+          const fields = { ...row.data, id: row.id, scope: row.scope, system: row.system, systems: row.systems,
+            evidence_category: row.evidence_category };
+          if (scan.every(([parts, expected]) => readValues(fields, parts).some(value => normalized(value) === expected))) {
+            filtered.push(batch[index]);
+          }
+        }
+      }
+      candidates = filtered;
+    }
+    const results = await Promise.all(candidates.slice(offset, offset + limit)
+      .map(entry => this.chunkItem("records", entry.kind, entry.offset)));
+    return { schema_version: 1, collection: kind || null, query, filters: where, offset, limit, total: candidates.length, results };
+  }
+
+  list(kind, { query = "", where = [], limit = 30, offset = 0 } = {}) {
+    return this.resultSet(query, { kind, where, limit, offset });
+  }
+
+  async search(query, { kind = null, limit = 20, offset = 0 } = {}) {
+    const normalizedQuery = phrase(query);
+    const terms = new Set(normalizedQuery.split(" "));
+    if ((!kind || kind === "rewards") && (terms.has("quest") || terms.has("quests"))
+        && (terms.has("reward") || terms.has("rewards"))) {
+      const stat = terms.has("ap") || (terms.has("ability") && terms.has("points")) ? "AP"
+        : terms.has("exp") || terms.has("experience") ? "EXP" : null;
+      if (stat) {
+        const result = await this.list("rewards", { where: ["acquisition=quest", `payouts.stat=${stat}`], limit, offset });
+        return { ...result, query };
+      }
+    }
+    if (!kind || kind === "research") {
+      const research = /^(?:(?:which|what|show|list) )?(?:the )?(?:(?:open|still open|unanswered|pending) (?:research )?(?:questions|tasks)|(?:questions|research|tasks|checks) (?:are |is |remain )?(?:still )?(?:open|unanswered|unverified|pending)|(?:remains?|is) (?:unverified|unanswered|unknown))(?:(?: are| is)? (?:about|on|for))?\s*(.*)$/.exec(normalizedQuery);
+      if (research) {
+        const result = await this.resultSet(research[1], { kind: "research", limit, offset, openOnly: true });
+        return { ...result, query };
+      }
+    }
+    if (!kind && ["list", "count", "many"].some(word => terms.has(word))) {
+      const manifest = await this.manifest();
+      const ignored = new Set([...manifest.stop_words, "many", "count", "identified", "documented", "there"]);
+      const subject = [...terms].filter(word => !ignored.has(word)).sort().join(" ");
+      for (const [name, info] of Object.entries(manifest.collections)) {
+        if ([name, info.label].some(label => [...new Set(phrase(label).split(" "))].sort().join(" ") === subject)) {
+          return { ...await this.list(name, { limit, offset }), query };
+        }
+      }
+    }
+    return this.resultSet(query, { kind, limit, offset });
+  }
+}
