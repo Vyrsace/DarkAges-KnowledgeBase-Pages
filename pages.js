@@ -185,6 +185,47 @@ async function collectionPage() {
   showResults(area, response, manifest, "collection/", { kind, q: query, where });
 }
 
+function savedSource(row) {
+  const copy = row.data.saved_copy;
+  if (!copy) return null;
+  const section = element("section", null, "archive-copy");
+  if (copy.kind === "text") {
+    const details = element("details");
+    details.append(element("summary", "Read saved source text"));
+    const status = element("p");
+    status.setAttribute("role", "status");
+    details.append(status);
+    let requested = false;
+    details.addEventListener("toggle", async () => {
+      if (!details.open || requested) return;
+      requested = true;
+      status.textContent = "Loading saved text…";
+      try {
+        const text = await collection.readSource(row.id);
+        if (!text) throw new Error("This saved copy is unavailable.");
+        status.replaceWith(element("pre", text));
+      } catch (error) {
+        status.textContent = error.message;
+        requested = false;
+      }
+    });
+    section.append(details);
+  } else {
+    section.append(element("h2", "Saved source"));
+    if (copy.kind === "image") {
+      const image = element("img");
+      Object.assign(image, { src: copy.url, alt: row.title, loading: "lazy", decoding: "async" });
+      section.append(image);
+    } else if (copy.kind === "audio") {
+      const audio = element("audio");
+      Object.assign(audio, { src: copy.url, controls: true, preload: "none" });
+      section.append(audio);
+    }
+    section.append(link("Open saved file", copy.url));
+  }
+  return section;
+}
+
 async function entryPage() {
   const kind = params.get("kind");
   const id = params.get("id");
@@ -210,6 +251,8 @@ async function entryPage() {
     setHeader(row.title, row.summary || row.data.definition, crumbs);
     // The builder writes this fragment with the same HTML-escaping renderer as the local website.
     article.innerHTML = await collection.article(kind, id);
+    const source = savedSource(row);
+    if (source) article.prepend(source);
   }
   main.append(article);
   if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();

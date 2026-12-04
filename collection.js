@@ -95,6 +95,13 @@ export class Collection {
     return offset < 0 ? null : this.chunkItem("articles", kind, offset);
   }
 
+  async readSource(identity) {
+    const record = await this.get("archive-sources", identity);
+    if (record?.data.saved_copy?.kind !== "text") return null;
+    const offset = await this.lookupOffset("archive-sources", identity);
+    return this.chunkItem("reading", "archive-sources", offset);
+  }
+
   async rank(query, manifest, kind) {
     const normalizedQuery = phrase(query);
     const stop = new Set(manifest.stop_words);

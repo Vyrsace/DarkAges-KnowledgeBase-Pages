@@ -16,7 +16,7 @@ const rewards = await collection.list("rewards", {
 });
 const guide = await collection.get("guides", "guide:first-screen");</code></pre>
 <p>Use <code>kind</code>, <code>limit</code>, and <code>offset</code> with search, and <code>query</code>, <code>where</code>, <code>limit</code>, and <code>offset</code> with list. The result includes the total and the selected entries. Read an ID list at <code>data/v1/ids/{kind}.json.gz</code>. Its records follow the same order in <code>data/v1/records/{kind}/{chunk}.json.gz</code>. The manifest gives the chunk size. The collection client can also be imported from a full site URL.</p>
-<p>The public archive search uses catalog metadata and reviewed citations. Source entries carry locators and recorded reuse terms. Follow the publisher link where available.</p>
+<p>Archive search includes the full text of available public reading copies. Use <code>collection.readSource(id)</code> with an archive entry ID to retrieve its saved text. Links to available images, audio, and documents appear in <code>data.saved_copy</code>.</p>
 </article></main>
 <footer class="footer"><div class="frame"><span>A community reference for Dark Ages</span><span><a href="/DarkAges-KnowledgeBase-Pages/collection/">Collection index</a> · <a href="/DarkAges-KnowledgeBase-Pages/api/">Application API</a> · <a href="/DarkAges-KnowledgeBase-Pages/research/#contribute">Contribute a lead</a></span></div></footer>
 </body></html>
