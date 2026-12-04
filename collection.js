@@ -54,7 +54,11 @@ export class Collection {
         const bytes = new Uint8Array(await response.arrayBuffer());
         // Some static servers set Content-Encoding on a gzip file, which fetch already decodes.
         if (bytes[0] !== 31 || bytes[1] !== 139) return new Response(bytes).json();
-        return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).json();
+        const compressed = new ReadableStream({ start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        } });
+        return new Response(compressed.pipeThrough(new DecompressionStream("gzip"))).json();
       }).catch(error => {
         this.cache.delete(path);
         throw error;
@@ -102,7 +106,7 @@ export class Collection {
     return this.chunkItem("reading", "archive-sources", offset);
   }
 
-  async rank(query, manifest, kind) {
+  async rank(query, manifest, kind, requireAll = false) {
     const normalizedQuery = phrase(query);
     const stop = new Set(manifest.stop_words);
     const topical = normalizedQuery.replace(/\b(?:went|go|goes) through\b/g, "");
@@ -148,6 +152,10 @@ export class Collection {
     const howTo = /\b(how (do|can)|where (can|do) i|walk me through)\b/.test(normalizedQuery);
     const source = /\b(where can i read|what sources|which sources|where was .* published)\b/.test(normalizedQuery);
     for (const [document, entry] of scores) {
+      if (requireAll && entry.matches < terms.length) {
+        scores.delete(document);
+        continue;
+      }
       const [group, range] = ranges.find(([, span]) => document >= span.start && document < span.start + span.count);
       const intent = (glossary && group === "glossary") || (howTo && ["guides", "workflows"].includes(group))
         || (source && ["library-works", "sources", "archive-sources"].includes(group));
@@ -176,7 +184,7 @@ export class Collection {
     return { matching, scan };
   }
 
-  async resultSet(query, { kind, where = [], limit, offset, openOnly = false }) {
+  async resultSet(query, { kind, where = [], limit, offset, openOnly = false, reader = false }) {
     optionBounds(query, where, limit, offset);
     const manifest = await this.manifest();
     const info = kind ? await this.collectionInfo(kind) : null;
@@ -189,7 +197,7 @@ export class Collection {
     }
     let candidates;
     if (query.trim()) {
-      const ranks = await this.rank(query, manifest, kind);
+      const ranks = await this.rank(query, manifest, kind, reader);
       candidates = [...ranks.values()].sort((a, b) => b.score - a.score || a.kind.localeCompare(b.kind) || a.offset - b.offset);
     } else if (info) {
       const indices = matching === null ? Array.from({ length: info.count }, (_, index) => index) : [...matching].sort((a, b) => a - b);
@@ -215,13 +223,17 @@ export class Collection {
       }
       candidates = filtered;
     }
+    if (reader && manifest.reader_order?.[kind]) {
+      const order = new Map(manifest.reader_order[kind].map((position, rank) => [position, rank]));
+      candidates.sort((a, b) => order.get(a.offset) - order.get(b.offset));
+    }
     const results = await Promise.all(candidates.slice(offset, offset + limit)
       .map(entry => this.chunkItem("records", entry.kind, entry.offset)));
     return { schema_version: 1, collection: kind || null, query, filters: where, offset, limit, total: candidates.length, results };
   }
 
-  list(kind, { query = "", where = [], limit = 30, offset = 0 } = {}) {
-    return this.resultSet(query, { kind, where, limit, offset });
+  list(kind, { query = "", where = [], limit = 30, offset = 0, reader = false } = {}) {
+    return this.resultSet(query, { kind, where, limit, offset, reader });
   }
 
   async search(query, { kind = null, limit = 20, offset = 0 } = {}) {

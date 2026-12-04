@@ -3,6 +3,16 @@ if (location.hash === "#contribute" && location.pathname.replace(/\/$/, "") === 
   location.replace(new URL("contribute/", base));
 }
 
+export function setSpriteFrame(crop, image, { width, height, canvas_width, canvas_height, left, top }) {
+  Object.assign(crop.style, { width: `${width}px`, height: `${height}px` });
+  Object.assign(image.style, { width: `${canvas_width}px`, height: `${canvas_height}px`, left: `${left}px`, top: `${top}px` });
+}
+
+for (const crop of document.querySelectorAll("[data-sprite-frame]")) {
+  const [width, height, canvas_width, canvas_height, left, top] = crop.dataset.spriteFrame.split(",").map(Number);
+  setSpriteFrame(crop, crop.querySelector("img"), { width, height, canvas_width, canvas_height, left, top });
+}
+
 for (const gallery of document.querySelectorAll("[data-carousel]")) {
   const track = gallery.querySelector(".plate-track");
   const slides = [...track.children];
