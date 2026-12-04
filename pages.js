@@ -178,8 +178,33 @@ function makeTable(kind, rows, manifest) {
   return container;
 }
 
+function guideDirectory(rows) {
+  const topics = new Map();
+  for (const row of rows) {
+    const topic = row.data.topic_title || "Other Guides";
+    if (!topics.has(topic)) topics.set(topic, []);
+    topics.get(topic).push(row);
+  }
+  const directory = element("div", null, "directory-grid");
+  for (const [topic, guides] of topics) {
+    const title = topic.replace(/\b\w[\w'-]*/g, (word, index) =>
+      index && /^(a|an|and|for|in|of|on|or|the|to)$/i.test(word) ? word : word[0].toUpperCase() + word.slice(1));
+    const group = element("section", null, "link-group");
+    const entries = element("ul", null, "link-list");
+    for (const guide of guides) {
+      const item = element("li");
+      item.append(link(guide.title, guide.url));
+      entries.append(item);
+    }
+    group.append(element("h2", title), entries);
+    directory.append(group);
+  }
+  return directory;
+}
+
 function groupedResults(rows, manifest, tableOnly) {
   if (!rows.length) return element("p", "No entries match. Try a shorter phrase or change the filters.");
+  if (tableOnly && rows[0].kind === "guides") return guideDirectory(rows);
   const groups = new Map();
   for (const row of rows) {
     if (!groups.has(row.kind)) groups.set(row.kind, []);
