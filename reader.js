@@ -1,3 +1,8 @@
+const base = new URL("./", import.meta.url);
+if (location.hash === "#contribute" && location.pathname.replace(/\/$/, "") === new URL("research", base).pathname) {
+  location.replace(new URL("contribute/", base));
+}
+
 for (const gallery of document.querySelectorAll("[data-carousel]")) {
   const track = gallery.querySelector(".plate-track");
   const slides = [...track.children];

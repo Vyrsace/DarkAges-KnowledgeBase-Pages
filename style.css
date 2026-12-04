@@ -82,7 +82,7 @@ code { overflow-wrap: anywhere; }
 .catalog-group h3 a { color: var(--night); text-decoration-color: #9e8153; }
 .catalog-group h3 a:hover { color: var(--link); }
 .catalog-group p { font-size: .875rem; color: var(--muted); line-height: 1.4; margin-bottom: .5rem; max-width: 43ch; }
-.topic-links, .link-list, .directory { margin: 0; padding: 0; list-style: none; }
+.topic-links, .link-list, .directory, .question-list { margin: 0; padding: 0; list-style: none; }
 .topic-links { display: flex; flex-wrap: wrap; gap: .14rem .9rem; font-size: .87rem; }
 .topic-links li, .link-list li, .directory li { margin: 0; }
 .topic-links a { font-weight: 550; white-space: nowrap; }
@@ -102,6 +102,8 @@ code { overflow-wrap: anywhere; }
 .desk { margin-bottom: 1.6rem; }
 .desk + .directory-grid { margin-bottom: 1.5rem; }
 .desk .link-list { display: flex; flex-wrap: wrap; gap: .35rem 1.1rem; }
+.question-list { margin-bottom: .6rem; }
+.question-list li { border-top: 1px solid var(--line); margin: 0; padding: .33rem 0; }
 
 button, select, input { font: inherit; }
 input, select, button { min-height: 2.36rem; border: 1px solid #a99d89; border-radius: .23rem; padding: .4rem .65rem; }
@@ -224,7 +226,7 @@ thead th { background: var(--panel); font-weight: 680; color: var(--night); }
   .catalog-group h3 { margin-bottom: .36rem; text-wrap: wrap; }
   .topic-links { gap: .2rem .65rem; font-size: .83rem; }
   .topic-links a { white-space: normal; }
-  .directory-grid { column-gap: .9rem; }
+  .directory-grid { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
   .page > .directory { columns: 2; column-gap: .7rem; }
   .filter-form { align-items: end; gap: .42rem .55rem; }
   .filter-form > div:first-of-type { flex-basis: 100%; max-width: none; }

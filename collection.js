@@ -8,7 +8,7 @@ function normalized(value) {
 }
 
 function phrase(value) {
-  return (normalized(value).match(/[\p{L}\p{N}]+/gu) || []).join(" ");
+  return (normalized(value).replace(/\bdarkages\b/g, "dark ages").match(/[\p{L}\p{N}]+/gu) || []).join(" ");
 }
 
 function bucketFor(value, buckets) {
@@ -237,9 +237,11 @@ export class Collection {
       }
     }
     if (!kind || kind === "research") {
-      const research = /^(?:(?:which|what|show|list) )?(?:the )?(?:(?:open|still open|unanswered|pending) (?:research )?(?:questions|tasks)|(?:questions|research|tasks|checks) (?:are |is |remain )?(?:still )?(?:open|unanswered|unverified|pending)|(?:remains?|is) (?:unverified|unanswered|unknown))(?:(?: are| is)? (?:about|on|for))?\s*(.*)$/.exec(normalizedQuery);
+      const research = /^(?:(?:which|what|show|list) )?(?:the )?((?:open|still open|unanswered|pending) (?:research )?(?:questions|tasks)|(?:(?:research )?(?:questions|tasks|checks)|research) (?:are |is |remain )?(?:still )?(?:open|unanswered|unverified|pending)|(?:remains?|is) (?:unverified|unanswered|unknown))(?:(?: are| is)? (?:about|on|for))?\s*(.*)$/.exec(normalizedQuery);
       if (research) {
-        const result = await this.resultSet(research[1], { kind: "research", limit, offset, openOnly: true });
+        const actions = /\b(?:tasks|checks)\b/.test(research[1]);
+        const where = actions ? ["kind=task"] : ["kind=question", "status=open"];
+        const result = await this.resultSet(research[2], { kind: "research", where, limit, offset, openOnly: actions });
         return { ...result, query };
       }
     }

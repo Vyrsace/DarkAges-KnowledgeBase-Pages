@@ -5,6 +5,19 @@ const base = new URL("./", import.meta.url);
 const params = new URLSearchParams(location.search);
 const route = location.pathname.slice(base.pathname.length).split("/", 1)[0];
 const main = document.querySelector("main");
+const editorialKinds = new Set(["guides", "workflows", "research", "findings"]);
+
+function brandText(value) {
+  return typeof value === "string" ? value.replace(/\bdark\s+ages\b/gi, "DarkAges") : value;
+}
+
+function readerText(row, value) {
+  return editorialKinds.has(row.kind) ? brandText(value) : value;
+}
+
+function isOpenQuestions(where) {
+  return where.includes("kind=question") && where.includes("status=open");
+}
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -29,7 +42,7 @@ function link(text, href) {
 }
 
 function setHeader(title, intro, crumbs = []) {
-  document.title = `${title} · Dark Ages Knowledge Base`;
+  document.title = `${title} · DarkAges Knowledge Base`;
   const trail = element("nav", null, "breadcrumbs");
   trail.setAttribute("aria-label", "Breadcrumb");
   trail.append(link("Home", local("")));
@@ -70,12 +83,12 @@ function compactResults(rows) {
   for (const row of rows) {
     const item = element("li");
     const heading = element("strong");
-    heading.append(link(row.title, row.url));
+    heading.append(link(readerText(row, row.title), row.url));
     item.append(heading);
     const meta = [row.data.speaker || row.data.author, row.data.sense, row.kind === "guides" && row.data.topic_title]
       .filter(value => typeof value === "string" && value && value !== "unknown");
     if (meta.length) item.append(element("p", meta.join(" · "), "meta"));
-    const summary = row.kind !== "workflows" && (row.summary || row.data.definition);
+    const summary = row.kind !== "workflows" && readerText(row, row.summary || row.data.definition);
     if (typeof summary === "string" && summary) {
       const brief = summary.length > 330 ? `${summary.slice(0, 327).replace(/\s\S*$/, "")}…` : summary;
       item.append(element("p", brief));
@@ -163,7 +176,7 @@ function makeTable(kind, rows, manifest) {
       Object.assign(image, { src: row.illustration.image, alt: "", loading: "lazy", decoding: "async" });
       name.append(image);
     }
-    name.append(link(row.title, row.url));
+    name.append(link(readerText(row, row.title), row.url));
     heading.append(name);
     tr.append(heading);
     for (const [label, fields, style] of columns) {
@@ -178,22 +191,22 @@ function makeTable(kind, rows, manifest) {
   return container;
 }
 
-function guideDirectory(rows) {
+function topicDirectory(rows, untitled) {
   const topics = new Map();
   for (const row of rows) {
-    const topic = row.data.topic_title || "Other Guides";
+    const topic = row.data.topic_title || untitled;
     if (!topics.has(topic)) topics.set(topic, []);
     topics.get(topic).push(row);
   }
   const directory = element("div", null, "directory-grid");
   for (const [topic, guides] of topics) {
-    const title = topic.replace(/\b\w[\w'-]*/g, (word, index) =>
+    const title = brandText(topic).replace(/\b\w[\w'-]*/g, (word, index) =>
       index && /^(a|an|and|for|in|of|on|or|the|to)$/i.test(word) ? word : word[0].toUpperCase() + word.slice(1));
     const group = element("section", null, "link-group");
     const entries = element("ul", null, "link-list");
-    for (const guide of guides) {
+    for (const row of guides) {
       const item = element("li");
-      item.append(link(guide.title, guide.url));
+      item.append(link(readerText(row, row.title), row.url));
       entries.append(item);
     }
     group.append(element("h2", title), entries);
@@ -202,9 +215,10 @@ function guideDirectory(rows) {
   return directory;
 }
 
-function groupedResults(rows, manifest, tableOnly) {
+function groupedResults(rows, manifest, tableOnly, where) {
   if (!rows.length) return element("p", "No entries match. Try a shorter phrase or change the filters.");
-  if (tableOnly && rows[0].kind === "guides") return guideDirectory(rows);
+  if (rows[0].kind === "research" && isOpenQuestions(where)) return topicDirectory(rows, "Other Questions");
+  if (tableOnly && rows[0].kind === "guides") return topicDirectory(rows, "Other Guides");
   const groups = new Map();
   for (const row of rows) {
     if (!groups.has(row.kind)) groups.set(row.kind, []);
@@ -241,7 +255,7 @@ function showResults(container, response, manifest, path, options) {
     criteria.append(link("Open Filtered Collection", local("collection/", { kind: response.collection, where: response.filters })));
     container.append(criteria);
   }
-  container.append(groupedResults(response.results, manifest, isTable));
+  container.append(groupedResults(response.results, manifest, isTable, response.filters));
   const navigation = element("nav", null, "pagination");
   navigation.setAttribute("aria-label", "Result pages");
   if (response.offset) navigation.append(link("Previous", local(path, { ...options, limit: response.limit, offset: Math.max(0, response.offset - response.limit) })));
@@ -327,8 +341,8 @@ async function collectionPage() {
   for (const [name, value] of params) if (name.startsWith("filter.") && value.trim()) where.push(`${name.slice(7)}=${value.trim()}`);
   const manifest = await collection.manifest();
   await collection.collectionInfo(kind);
-  const title = kind === "research" && where.includes("kind=question") && where.includes("status=open")
-    ? "Open Questions" : collectionLabel(manifest, kind);
+  const title = kind === "research" && isOpenQuestions(where) ? "Open Questions"
+    : kind === "research" && where.includes("kind=task") ? "Research Tasks" : collectionLabel(manifest, kind);
   setHeader(title, "", [["Collection Index", local("collection/")]]);
   if (kind === "pets") {
     const links = element("ul", null, "related-inline");
@@ -397,7 +411,7 @@ async function entryPage() {
   const crumbs = [[collectionLabel(manifest, kind), local("collection/", { kind })]];
   const article = element("article", null, "article");
   if (params.get("format") === "json") {
-    setHeader(`${row.title} · Structured record`, "", crumbs);
+    setHeader(`${readerText(row, row.title)} · Structured record`, "", crumbs);
     const json = JSON.stringify(row, null, 2) + "\n";
     const code = element("code", json);
     const pre = element("pre");
@@ -410,7 +424,7 @@ async function entryPage() {
     article.append(download, " · ", link("Read entry", row.url), pre);
   } else {
     const intro = ["workflows", "library-works"].includes(kind) ? "" : row.summary || row.data.definition;
-    setHeader(row.title, intro, crumbs);
+    setHeader(readerText(row, row.title), readerText(row, intro), crumbs);
     // The builder writes this fragment with the same HTML-escaping renderer as the local website.
     article.innerHTML = await collection.article(kind, id);
     const source = savedSource(row);
