@@ -152,6 +152,7 @@ thead th { background: var(--panel); font-weight: 680; color: var(--night); }
 .catalog-table td { max-width: 30rem; }
 .table-name { display: inline-flex; align-items: center; gap: .4rem; }
 .thumbnail { display: block; flex: 0 0 1.8rem; width: 1.8rem; height: 1.8rem; object-fit: contain; image-rendering: pixelated; }
+.scene-thumbnail { flex-basis: 2.7rem; width: 2.7rem; image-rendering: auto; }
 .empty-value { color: var(--muted); }
 .article { max-width: 78ch; }
 .article > h2, .article > h3 { margin-top: 1.28em; }
@@ -165,6 +166,7 @@ thead th { background: var(--panel); font-weight: 680; color: var(--night); }
 .entry-image { float: right; margin: 0 0 .85rem 1rem; text-align: center; max-width: 9.5rem; }
 .entry-image img { display: block; max-width: 100%; margin: auto; width: auto; height: 5.4rem; object-fit: contain; image-rendering: pixelated; }
 .entry-image figcaption { font-size: .76rem; line-height: 1.25; margin-top: .25rem; }
+.art-locator { display: block; margin-block: .18rem; color: var(--muted); }
 .entry-image.entry-scene { max-width: min(48%, 22rem); }
 .entry-image.entry-scene img { width: 100%; height: auto; image-rendering: auto; }
 .subject-illustrations { display: flex; flex-wrap: wrap; gap: .85rem; margin: .25rem 0 1rem; padding-block: .45rem; border-bottom: 1px solid var(--line); }
@@ -245,7 +247,10 @@ thead th { background: var(--panel); font-weight: 680; color: var(--night); }
   .catalog-table:is([data-collection="maps"], [data-collection="regions"]) th,
   .catalog-table:is([data-collection="maps"], [data-collection="regions"]) td { padding: .38rem .32rem; white-space: normal; }
   .catalog-table:is([data-collection="maps"], [data-collection="regions"]) td::before { display: none; }
-  .entry-image { max-width: 6.2rem; margin-left: .5rem; }
-  .entry-image img { height: 4.5rem; }
+  .entry-image { float: none; display: flex; align-items: center; gap: .7rem; max-width: none; margin: 0 0 .8rem; text-align: start; }
+  .entry-image img { height: 3.75rem; }
+  .entry-image figcaption { margin-top: 0; }
+  .entry-image.entry-scene { display: block; max-width: none; }
+  .entry-image.entry-scene img { max-height: 13rem; object-position: left center; }
   .facts > div { grid-template-columns: minmax(6.8rem, 35%) minmax(0, 1fr); }
 }

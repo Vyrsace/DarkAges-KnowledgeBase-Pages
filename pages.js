@@ -78,12 +78,25 @@ function collectionLabel(manifest, kind) {
   return manifest.reader_labels?.[kind] || manifest.collections[kind].label;
 }
 
+function resultName(row) {
+  const name = element("span", null, "table-name");
+  const artwork = row.illustration || row.subject_illustrations?.[0];
+  if (artwork) {
+    const styling = artwork.artwork_type === "scene" ? "thumbnail scene-thumbnail" : "thumbnail";
+    const image = element("img", null, styling);
+    Object.assign(image, { src: artwork.image, alt: "", loading: "lazy", decoding: "async" });
+    name.append(image);
+  }
+  name.append(link(readerText(row, row.title), row.url));
+  return name;
+}
+
 function compactResults(rows) {
   const list = element("ul", null, "results");
   for (const row of rows) {
     const item = element("li");
     const heading = element("strong");
-    heading.append(link(readerText(row, row.title), row.url));
+    heading.append(resultName(row));
     item.append(heading);
     const meta = [row.data.speaker || row.data.author, row.data.sense, row.kind === "guides" && row.data.topic_title]
       .filter(value => typeof value === "string" && value && value !== "unknown");
@@ -170,14 +183,7 @@ function makeTable(kind, rows, manifest) {
     const heading = element("th");
     heading.scope = "row";
     heading.setAttribute("role", "rowheader");
-    const name = element("span", null, "table-name");
-    if (row.illustration) {
-      const image = element("img", null, "thumbnail");
-      Object.assign(image, { src: row.illustration.image, alt: "", loading: "lazy", decoding: "async" });
-      name.append(image);
-    }
-    name.append(link(readerText(row, row.title), row.url));
-    heading.append(name);
+    heading.append(resultName(row));
     tr.append(heading);
     for (const [label, fields, style] of columns) {
       const cell = tr.insertCell();
@@ -206,7 +212,7 @@ function topicDirectory(rows, untitled) {
     const entries = element("ul", null, "link-list");
     for (const row of guides) {
       const item = element("li");
-      item.append(link(readerText(row, row.title), row.url));
+      item.append(resultName(row));
       entries.append(item);
     }
     group.append(element("h2", title), entries);
