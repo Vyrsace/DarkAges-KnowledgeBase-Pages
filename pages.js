@@ -34,7 +34,7 @@ function setHeader(title, intro, crumbs = []) {
   trail.setAttribute("aria-label", "Breadcrumb");
   trail.append(link("Home", local("")));
   for (const [label, url] of crumbs) trail.append(" / ", link(label, url));
-  const header = element("header");
+  const header = element("header", null, "page-heading");
   header.append(element("h1", title));
   if (intro) header.append(element("p", intro));
   main.replaceChildren(trail, header);
@@ -61,45 +61,162 @@ function payouts(data) {
   }))].join(" · ");
 }
 
-function cards(rows, manifest) {
-  if (!rows.length) return element("p", "No entries match. Try a shorter phrase or change the filters.");
+function collectionLabel(manifest, kind) {
+  return manifest.reader_labels?.[kind] || manifest.collections[kind].label;
+}
+
+function compactResults(rows) {
   const list = element("ul", null, "results");
   for (const row of rows) {
     const item = element("li");
-    const meta = [manifest.collections[row.kind].label, row.data.speaker || row.data.author,
-      row.data.sense, row.data.availability, row.data.status].filter(value => typeof value === "string" && value !== "unknown");
-    item.append(element("p", meta.join(" · "), "meta"));
-    const heading = element("h2");
+    const heading = element("strong");
     heading.append(link(row.title, row.url));
     item.append(heading);
-    if (row.kind === "rewards") {
-      const amount = payouts(row.data);
-      if (amount) item.append(element("p", amount));
+    const meta = [row.data.speaker || row.data.author, row.data.sense, row.kind === "guides" && row.data.topic_title]
+      .filter(value => typeof value === "string" && value && value !== "unknown");
+    if (meta.length) item.append(element("p", meta.join(" · "), "meta"));
+    const summary = row.kind !== "workflows" && (row.summary || row.data.definition);
+    if (typeof summary === "string" && summary) {
+      const brief = summary.length > 330 ? `${summary.slice(0, 327).replace(/\s\S*$/, "")}…` : summary;
+      item.append(element("p", brief));
     }
-    const summary = row.summary || row.data.definition;
-    if (typeof summary === "string") item.append(element("p", summary.length > 540 ? `${summary.slice(0, 537)}…` : summary));
-    if (["glossary", "workflows"].includes(row.kind) && row.links.length) {
+    if (row.kind === "glossary") {
       const links = element("ul", null, "related-inline");
-      for (const related of row.links.slice(0, 4)) {
+      for (const related of row.links.filter(link => ["guides", "findings"].includes(link.kind)).slice(0, 2)) {
         const entry = element("li");
         entry.append(link(related.title, related.url));
         links.append(entry);
       }
-      item.append(links);
+      if (links.childElementCount) item.append(links);
     }
     list.append(item);
   }
   return list;
 }
 
+function readCells(value, fields) {
+  if (Array.isArray(value)) return value.flatMap(item => readCells(item, fields));
+  if (fields.length) return value && typeof value === "object" ? readCells(value[fields[0]], fields.slice(1)) : [];
+  return ["string", "number"].includes(typeof value) && value !== "" ? [value] : [];
+}
+
+function columnValues(row, spec) {
+  for (const path of spec.split("|")) {
+    const values = path.startsWith("@") ? readCells(row, path.slice(1).split(".")) : readCells(row.data, path.split("."));
+    if (values.length) return [...new Set(values)];
+  }
+  return [];
+}
+
+function formatDate(value) {
+  const parts = String(value).match(/^(\d{4})[.-](\d{2})[.-](\d{2})/);
+  const month = parts && ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(parts[2]) - 1];
+  return month ? `${month} ${Number(parts[3])}, ${parts[1]}` : value;
+}
+
+function tableValue(row, fields, style, labels) {
+  if (style === "payouts") {
+    const bonuses = (row.data.bonuses || []).filter(value => value.stats?.length && value.multiplier)
+      .map(value => `${value.stats.join(" / ")} ×${value.multiplier}`);
+    return [...new Set([payouts(row.data), ...bonuses])].filter(Boolean).join(" · ");
+  }
+  if (style === "size" || style === "coordinates") {
+    const values = fields.split(" ").map(field => columnValues(row, field)[0]);
+    return values.includes(undefined) ? "" : values.join(style === "size" ? " × " : ", ");
+  }
+  let values = columnValues(row, fields);
+  if (style === "date") values = values.map(formatDate);
+  if (style === "number") values = values.map(value => typeof value === "number" ? value.toLocaleString("en-US") : value);
+  if (style === "label") values = values.map(value => labels[String(value).toLowerCase()] ||
+    (typeof value === "string" && value.toLowerCase() === value ? human(value) : value));
+  return values.join(", ");
+}
+
+function makeTable(kind, rows, manifest) {
+  const [first, columns] = manifest.tables[kind];
+  const container = element("div", null, "table-wrap");
+  const table = element("table", null, "catalog-table");
+  table.dataset.collection = kind;
+  table.setAttribute("role", "table");
+  const head = table.createTHead();
+  head.setAttribute("role", "rowgroup");
+  const headers = head.insertRow();
+  headers.setAttribute("role", "row");
+  for (const title of [first, ...columns.map(([label]) => label)]) {
+    const cell = element("th", title);
+    cell.scope = "col";
+    cell.setAttribute("role", "columnheader");
+    headers.append(cell);
+  }
+  table.createCaption().replaceWith(element("caption", collectionLabel(manifest, kind), "sr-only"));
+  const body = table.createTBody();
+  body.setAttribute("role", "rowgroup");
+  for (const row of rows) {
+    const tr = body.insertRow();
+    tr.setAttribute("role", "row");
+    const heading = element("th");
+    heading.scope = "row";
+    heading.setAttribute("role", "rowheader");
+    const name = element("span", null, "table-name");
+    if (row.illustration) {
+      const image = element("img", null, "thumbnail");
+      Object.assign(image, { src: row.illustration.image, alt: "", loading: "lazy", decoding: "async" });
+      name.append(image);
+    }
+    name.append(link(row.title, row.url));
+    heading.append(name);
+    tr.append(heading);
+    for (const [label, fields, style] of columns) {
+      const cell = tr.insertCell();
+      cell.setAttribute("role", "cell");
+      cell.dataset.label = label;
+      const text = tableValue(row, fields, style, manifest.reader_values || {});
+      cell.append(text || element("span", "—", "empty-value"));
+    }
+  }
+  container.append(table);
+  return container;
+}
+
+function groupedResults(rows, manifest, tableOnly) {
+  if (!rows.length) return element("p", "No entries match. Try a shorter phrase or change the filters.");
+  const groups = new Map();
+  for (const row of rows) {
+    if (!groups.has(row.kind)) groups.set(row.kind, []);
+    groups.get(row.kind).push(row);
+  }
+  const content = document.createDocumentFragment();
+  for (const [kind, items] of groups) {
+    const results = manifest.tables?.[kind] ? makeTable(kind, items, manifest) : compactResults(items);
+    if (tableOnly) content.append(results);
+    else {
+      const section = element("section", null, "result-group");
+      section.append(element("h2", collectionLabel(manifest, kind)), results);
+      content.append(section);
+    }
+  }
+  return content;
+}
+
 function showResults(container, response, manifest, path, options) {
-  container.replaceChildren(element("p", `${response.total.toLocaleString("en-US")} matching entries`, "result-count"));
+  const total = response.total.toLocaleString("en-US");
+  const isTable = path === "collection/";
+  const count = isTable && response.results.length
+    ? `Showing ${(response.offset + 1).toLocaleString("en-US")}–${(response.offset + response.results.length).toLocaleString("en-US")} of ${total}`
+    : `${total} matching entries`;
+  container.replaceChildren(element("p", count, "result-count"));
   if (path === "search/" && response.filters.length) {
-    const criteria = element("p", response.filters.join(" · ") + " ", "measure-strip");
-    criteria.append(link("Open filtered collection", local("collection/", { kind: response.collection, where: response.filters })));
+    const labels = response.filters.map(criterion => {
+      const [field, ...rest] = criterion.split("=");
+      const value = rest.join("=");
+      const [label, choices] = manifest.filters[response.collection]?.[field] || [human(field), null];
+      return `${label}: ${choices?.[value] || value}`;
+    });
+    const criteria = element("p", labels.join(" · ") + " · ", "measure-strip");
+    criteria.append(link("Open Filtered Collection", local("collection/", { kind: response.collection, where: response.filters })));
     container.append(criteria);
   }
-  container.append(cards(response.results, manifest));
+  container.append(groupedResults(response.results, manifest, isTable));
   const navigation = element("nav", null, "pagination");
   navigation.setAttribute("aria-label", "Result pages");
   if (response.offset) navigation.append(link("Previous", local(path, { ...options, limit: response.limit, offset: Math.max(0, response.offset - response.limit) })));
@@ -119,9 +236,10 @@ function resultArea() {
   return area;
 }
 
-function filterForm(kind, definition, query, where) {
+function filterForm(kind, title, definition, query, where) {
   const form = element("form", null, "filter-form");
   form.action = local("collection/");
+  form.setAttribute("role", "search");
   function hidden(name, value) {
     const input = element("input");
     Object.assign(input, { type: "hidden", name, value });
@@ -139,6 +257,7 @@ function filterForm(kind, definition, query, where) {
     } else {
       input.type = id === "filter-query" ? "search" : "text";
       input.maxLength = id === "filter-query" ? 400 : 160;
+      if (input.type === "search") input.placeholder = "Name or keyword";
     }
     input.value = value || "";
     group.append(label, input);
@@ -146,14 +265,19 @@ function filterForm(kind, definition, query, where) {
   }
   const used = new Set();
   hidden("kind", kind);
-  control("filter-query", "Search this collection", "q", query);
+  control("filter-query", `Search ${title}`, "q", query);
   for (const [field, [title, choices]] of Object.entries(definition)) {
     const match = where.findIndex(value => value.startsWith(`${field}=`));
     if (match >= 0) used.add(match);
     control(field, title, `filter.${field}`, match >= 0 ? where[match].slice(field.length + 1) : "", choices);
   }
   for (const [index, filter] of where.entries()) if (!used.has(index)) hidden("where", filter);
-  form.append(element("button", "Apply"));
+  form.append(element("button", "Search"));
+  if (query || where.length) {
+    const clear = link("Clear", local("collection/", { kind }));
+    clear.className = "clear-filter";
+    form.append(clear);
+  }
   return form;
 }
 
@@ -177,9 +301,21 @@ async function collectionPage() {
   const where = params.getAll("where");
   for (const [name, value] of params) if (name.startsWith("filter.") && value.trim()) where.push(`${name.slice(7)}=${value.trim()}`);
   const manifest = await collection.manifest();
-  const info = await collection.collectionInfo(kind);
-  setHeader(info.label, info.description, [["Collection index", local("collection/")]]);
-  main.append(filterForm(kind, manifest.filters[kind] || {}, query, where));
+  await collection.collectionInfo(kind);
+  const title = kind === "research" && where.includes("kind=question") && where.includes("status=open")
+    ? "Open Questions" : collectionLabel(manifest, kind);
+  setHeader(title, "", [["Collection Index", local("collection/")]]);
+  if (kind === "pets") {
+    const links = element("ul", null, "related-inline");
+    for (const [label, values] of [["All Pets", {}], ["Summonable Pets", { where: "pet_types=summonable" }],
+      ["Equippable Pets", { where: "pet_types=equippable" }], ["Pet Guide", { kind: "guides", id: "guide:pets" }]]) {
+      const item = element("li");
+      item.append(link(label, values.id ? local("entry/", values) : local("collection/", { kind, ...values })));
+      links.append(item);
+    }
+    main.append(links);
+  }
+  main.append(filterForm(kind, title, manifest.filters[kind] || {}, query, where));
   const area = resultArea();
   const response = await collection.list(kind, { query, where, limit: number("limit", 30, 1, 100), offset: number("offset", 0, 0, 5_000_000) });
   showResults(area, response, manifest, "collection/", { kind, q: query, where });
@@ -190,8 +326,8 @@ function savedSource(row) {
   if (!copy) return null;
   const section = element("section", null, "archive-copy");
   if (copy.kind === "text") {
-    const details = element("details");
-    details.append(element("summary", "Read saved source text"));
+    const details = element("details", null, "disclosure");
+    details.append(element("summary", "Read Saved Source Text"));
     const status = element("p");
     status.setAttribute("role", "status");
     details.append(status);
@@ -211,7 +347,7 @@ function savedSource(row) {
     });
     section.append(details);
   } else {
-    section.append(element("h2", "Saved source"));
+    section.append(element("h2", "Saved Source"));
     if (copy.kind === "image") {
       const image = element("img");
       Object.assign(image, { src: copy.url, alt: row.title, loading: "lazy", decoding: "async" });
@@ -221,7 +357,7 @@ function savedSource(row) {
       Object.assign(audio, { src: copy.url, controls: true, preload: "none" });
       section.append(audio);
     }
-    section.append(link("Open saved file", copy.url));
+    section.append(link("Open Saved File", copy.url));
   }
   return section;
 }
@@ -230,10 +366,10 @@ async function entryPage() {
   const kind = params.get("kind");
   const id = params.get("id");
   if (!kind || !id) throw new Error("Choose an entry from the collection index.");
-  const info = await collection.collectionInfo(kind);
+  const manifest = await collection.manifest();
   const row = await collection.get(kind, id);
   if (!row) throw new Error("This entry is unavailable.");
-  const crumbs = [[info.label, local("collection/", { kind })]];
+  const crumbs = [[collectionLabel(manifest, kind), local("collection/", { kind })]];
   const article = element("article", null, "article");
   if (params.get("format") === "json") {
     setHeader(`${row.title} · Structured record`, "", crumbs);
@@ -248,7 +384,8 @@ async function entryPage() {
     addEventListener("pagehide", () => URL.revokeObjectURL(href), { once: true });
     article.append(download, " · ", link("Read entry", row.url), pre);
   } else {
-    setHeader(row.title, row.summary || row.data.definition, crumbs);
+    const intro = ["workflows", "library-works"].includes(kind) ? "" : row.summary || row.data.definition;
+    setHeader(row.title, intro, crumbs);
     // The builder writes this fragment with the same HTML-escaping renderer as the local website.
     article.innerHTML = await collection.article(kind, id);
     const source = savedSource(row);
