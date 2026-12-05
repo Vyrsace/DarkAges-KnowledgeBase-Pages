@@ -26,6 +26,21 @@ a { color: var(--link); text-decoration: none; text-underline-offset: .2em; }
 a:hover, a:focus-visible { text-decoration: underline; }
 ::selection { background: #f1d299; color: var(--night); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.reading-page { padding-block: 1.25rem 4rem; }
+.reading-page .article { margin-inline: auto; max-width: 78ch; overflow-wrap: anywhere; }
+.reading-page .breadcrumb { margin-bottom: 1.5rem; }
+.reading-page .work-reader { margin-block: 1rem 2rem; }
+.reading-page .work-player { width: min(100%, 32rem); }
+.reading-page .drop-samples { margin-top: 1.5rem; }
+.edition-menu { position: relative; }
+.edition-menu summary { cursor: pointer; padding: .55rem .25rem; font-size: .9rem; color: var(--nav-ink); }
+.edition-menu nav { position: absolute; z-index: 2; right: 0; width: 12rem; padding: .4rem; background: var(--navy); }
+.edition-menu nav a { display: block; padding: .6rem .8rem; color: var(--nav-ink); }
+.report-list .meta { display: block; }
+.answer-panel { max-width: var(--prose); border-inline-start: .2rem solid var(--gold-ink); padding: .6rem 1.1rem; margin-block: 1rem; }
+.answer-panel p { margin: 0; }
+.masthead-row > nav { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; color: var(--gold); }
+.masthead-row > nav a { color: var(--nav-ink); padding-block: .4rem; }
 p, figure { margin: 0 0 .8rem; }
 h1, h2, h3, h4 { font-family: var(--serif); line-height: 1.14; margin: 0 0 .55em; color: var(--night); text-wrap: balance; }
 h1 { font-size: clamp(2.2rem, 4.15vw, 3.75rem); font-weight: 600; letter-spacing: -.035em; }
@@ -102,6 +117,7 @@ code { overflow-wrap: anywhere; }
 }
 
 .home-main { padding-block: .65rem 2.5rem; }
+.reference-shelf { padding-block: 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.4rem; font-size: .9rem; }
 .catalog-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: clamp(1.1rem, 4vw, 3.4rem); }
 .catalog-group { padding-block: 1.05rem .95rem; border-bottom: 1px solid var(--line); min-width: 0; }
 .catalog-group h2 { font-size: clamp(1.13rem, 2vw, 1.4rem); margin: 0 0 .24rem; }
@@ -327,7 +343,8 @@ ul.legend-rewards { display: grid; align-items: start; justify-items: start; gap
 .scene-thumbnail { flex-basis: 2.7rem; width: 2.7rem; image-rendering: auto; }
 .sprite-slot { display: inline-grid; flex: 0 0 2.75rem; width: 2.75rem; height: 2.38rem; place-items: center; }
 .sprite-crop { display: block; position: relative; overflow: hidden; }
-.sprite-crop img { display: block; position: absolute; max-width: none; image-rendering: pixelated; }
+.sprite-crop img { display: block; max-width: none; image-rendering: pixelated; }
+.sprite-crop[style] img { position: absolute; }
 .sprite-placeholder { color: var(--muted); font-size: 1rem; }
 .catalog-table:is([data-collection="spells"], [data-collection="skills"]) :is(.thumbnail, .sprite-slot) {
   flex-basis: 2rem; width: 2rem; height: 2rem;
@@ -435,13 +452,13 @@ ul.legend-rewards { display: grid; align-items: start; justify-items: start; gap
   .brand > :last-child { white-space: normal; }
   .brand-mark { flex-basis: 1.65rem; height: 1.65rem; }
   .masthead-actions { gap: .52rem; }
-  .intro-grid { grid-template-areas: "copy" "feature" "search"; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; gap: 1rem; padding-block: 1.3rem; }
+  .intro-grid { grid-template-areas: "copy" "search" "feature"; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; gap: 1rem; padding-block: 1.3rem; }
   .hero-search input::placeholder { font-size: .875rem; }
   .catalog-grid { grid-template-columns: minmax(0, 1fr); }
   .catalog-group { padding-block: .7rem; }
   .catalog-group h2 { margin-bottom: .36rem; text-wrap: wrap; }
   .topic-links { gap: .2rem .65rem; font-size: .83rem; }
-  .topic-links a { white-space: normal; }
+  .topic-links a { display: inline-block; min-height: 2rem; padding-block: .35rem; white-space: normal; }
   .directory-grid { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
   .gallery-search { width: 100%; }
   .gallery-tracks li { grid-template-columns: minmax(0, 1fr); }

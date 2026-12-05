@@ -121,7 +121,7 @@ function resultName(row, placeholder = false, title = readerTitle(row)) {
     box.setAttribute("aria-label", ["spells", "skills"].includes(row.kind) ? "Icon unavailable" : "Sprite unavailable");
     name.append(box);
   }
-  name.append(link(title, row.url));
+  name.append(link(title, row.canonical_url || row.url));
   return name;
 }
 
@@ -400,7 +400,15 @@ function showResults(container, response, manifest, path, options) {
     ? `Showing ${(response.offset + 1).toLocaleString("en-US")}–${(response.offset + response.results.length).toLocaleString("en-US")} of ${total}`
     : `${total} matching entries`;
   container.replaceChildren(resultToolbar(response, path, options, count));
-  if (path === "search/" && response.filters.length) {
+  if (response.variant) {
+    const answer = element("section", null, "answer-panel");
+    answer.append(element("h2", response.variant.name), element("p", response.variant.outcome));
+    container.append(answer);
+  }
+  if (response.intent === "playable_music") {
+    container.append(link("Open the Music Catalog", local("collection/", { kind: "library-works", where: "categories=Music" })));
+  }
+  if (path === "search/" && response.filters.length && !response.intent) {
     const labels = response.filters.map(criterion => {
       const [field, ...rest] = criterion.split("=");
       const value = rest.join("=");
@@ -482,7 +490,7 @@ async function searchPage() {
   const kind = params.get("kind");
   const limit = number("limit", 20, 1, 100);
   const offset = number("offset", 0, 0, 5_000_000);
-  const [manifest, response] = await Promise.all([collection.manifest(), collection.search(query, { kind, limit, offset, reader: true })]);
+  const [manifest, response] = await Promise.all([collection.manifest(), collection.search(query, { kind, limit, offset, reader: true, audience: "player" })]);
   showResults(area, response, manifest, "search/", { q: query, kind });
 }
 
@@ -543,7 +551,7 @@ async function evidencePage() {
     const tr = rows.insertRow();
     const item = element("th");
     item.scope = "row";
-    item.append(link(title, row.url));
+    item.append(link(title, row.canonical_url || row.url));
     tr.append(item);
     tr.insertCell().textContent = collectionLabel(manifest, row.kind);
     const action = tr.insertCell();
@@ -779,6 +787,12 @@ function readingBlocks(blocks) {
   const body = element("div", null, "work-text");
   for (const block of blocks) {
     if (block.kind === "text") body.append(element("p", block.text));
+    else if (block.kind === "link") {
+      const paragraph = element("p", null, "map-reference");
+      paragraph.append(link(block.label, block.file || block.url));
+      if (block.availability === "reference_only") paragraph.append(" · Original unavailable");
+      body.append(paragraph);
+    }
     else if (block.kind === "image") {
       const picture = element("img", null, "work-image");
       Object.assign(picture, { src: block.file, alt: block.alt, decoding: "async" });
@@ -798,10 +812,15 @@ async function workReader(row) {
   const section = element("section", null, "work-reader");
   section.id = "read-work";
   section.setAttribute("aria-label", "Saved work");
+  if (edition.missing_components?.length) {
+    section.append(element("p", "Partial edition. Missing components: " + edition.missing_components.join(", ") + ".", "source-locator"));
+    if (edition.publisher_url) section.append(link("Open the publisher’s edition", edition.publisher_url));
+  }
   const address = (edition, page = 1) => local("entry/", { kind: row.kind, id: row.id, edition, page }) + "#read-work";
   if (editions.length > 1) {
     const chooser = element("nav", null, "work-editions");
     chooser.setAttribute("aria-label", "Editions");
+    chooser.append(element("span", "Editions"));
     editions.forEach((option, index) => {
       const tab = link(option.label, address(index + 1));
       if (index + 1 === editionNumber) tab.setAttribute("aria-current", "page");
@@ -930,6 +949,7 @@ const render = route === "research" && subsection === "evidence" ? evidencePage
 if (render) render().catch(error => {
   const status = element("p", error.message, "measure-strip");
   status.setAttribute("role", "alert");
+  status.append(" ", link("Browse the reading index", local("read/")));
   const pending = main.querySelector('[role="status"]');
   if (pending) pending.replaceWith(status);
   else main.append(status);

@@ -55,6 +55,26 @@ function parseFilter(expression) {
   return [expression.slice(0, position).trim(), normalized(expression.slice(position + 1))];
 }
 
+function sameReportGroups(expressions) {
+  const groups = new Map();
+  for (const expression of expressions) {
+    const [path, value] = parseFilter(expression);
+    const parts = path.split(".");
+    if (parts.length < 2 || parts.some(part => !part)) throw new Error("Use a report path and field.");
+    const field = parts.pop();
+    const parent = parts.join(".");
+    if (!groups.has(parent)) groups.set(parent, []);
+    groups.get(parent).push([field, value]);
+  }
+  return groups;
+}
+
+function matchesReports(fields, groups) {
+  return [...groups].every(([path, predicates]) =>
+    readValues(fields, path.split(".")).some(report => report && typeof report === "object" &&
+      predicates.every(([key, expected]) => readValues(report, [key]).some(value => normalized(value) === expected))));
+}
+
 function optionBounds(query, where, limit, offset) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0) {
     throw new Error("Limit must be 1–100 and offset must be zero or higher.");
@@ -93,7 +113,28 @@ export class Collection {
   }
 
   manifest() { return this.load("manifest.json"); }
-  coverage() { return this.load("coverage.json"); }
+  async coverage({ audience } = {}) {
+    if (!audience) return this.load("coverage.json");
+    const { groups, contract } = await this.membership(audience);
+    const manifest = await this.manifest();
+    const collections = Object.fromEntries(Object.entries(groups).map(([kind, group]) =>
+      [kind, { label: manifest.collections[kind].label, description: manifest.collections[kind].description, count: group.count }]));
+    return { schema_version: 2, data_revision: contract.data_revision, audience, collections };
+  }
+
+  async membership(audience) {
+    const contract = await this.load("../v2/manifest.json");
+    if (!Object.hasOwn(contract.audiences, audience)) throw new Error("Choose player, application or curator for audience.");
+    return { contract, groups: contract.audiences[audience] };
+  }
+
+  project(row, audience, contract) {
+    if (!audience || audience === "curator") return row;
+    const fields = contract.published_fields ? (contract.published_fields[row.kind] || []) : null;
+    const data = Object.fromEntries(Object.entries(row.data).filter(([key]) =>
+      fields ? fields.includes(key) : !contract.operation_fields.includes(key)));
+    return { ...row, data, links: row.links.filter(link => link.kind !== "research"), open_questions: [] };
+  }
 
   async collectionInfo(kind) {
     const manifest = await this.manifest();
@@ -113,9 +154,15 @@ export class Collection {
     return chunk[offset % size];
   }
 
-  async get(kind, identity) {
+  async get(kind, identity, { audience } = {}) {
     const offset = await this.lookupOffset(kind, identity);
-    return offset < 0 ? null : this.chunkItem("records", kind, offset);
+    if (offset < 0) return null;
+    if (!audience) return this.chunkItem("records", kind, offset);
+    const { groups, contract } = await this.membership(audience);
+    const omitted = groups[kind].omit;
+    if (omitted === "all" || omitted.includes(offset)) return null;
+    return { ...this.project(await this.chunkItem("records", kind, offset), audience, contract),
+      schema_version: 2, data_revision: contract.data_revision, audience };
   }
 
   async article(kind, identity) {
@@ -214,13 +261,16 @@ export class Collection {
     return { matching, scan };
   }
 
-  async resultSet(query, { kind, where = [], limit, offset, openOnly = false, reader = false, sort = "", order = "asc", readerSearch = false }) {
-    optionBounds(query, where, limit, offset);
+  async resultSet(query, { kind, where = [], same = [], limit, offset, openOnly = false, reader = false, sort = "", order = "asc", readerSearch = false, audience }) {
+    optionBounds(query, [...where, ...same], limit, offset);
     const manifest = await this.manifest();
     sort = tableSortKey(manifest, kind, sort);
     const info = kind ? await this.collectionInfo(kind) : null;
     const conditions = where.map(parseFilter);
-    let { matching, scan } = await this.indexedConditions(kind, conditions, manifest);
+    const groups = sameReportGroups(same);
+    // Indexed component values can narrow the scan. Verify the conjunction on one original report.
+    const prefilter = same.map(parseFilter).filter(([field]) => info?.indexed_filters.includes(field));
+    let { matching, scan } = await this.indexedConditions(kind, [...conditions, ...prefilter], manifest);
     if (openOnly) {
       const statuses = (await this.load(`filters/${kind}.json.gz`)).status || {};
       const allowed = [...activeResearch].flatMap(status => statuses[status] || []);
@@ -248,7 +298,17 @@ export class Collection {
       const listed = new Set(["inventory", "equipment", "weapon"].flatMap(kind => kinds?.[kind] || []));
       candidates = candidates.filter(entry => entry.kind !== "items" || listed.has(entry.offset));
     }
-    if (scan.length) {
+    const membership = audience ? await this.membership(audience) : null;
+    if (membership) {
+      const excluded = new Map();
+      candidates = candidates.filter(entry => {
+        const group = membership.groups[entry.kind];
+        if (group.omit === "all" || (!kind && !group.discover)) return false;
+        if (!excluded.has(entry.kind)) excluded.set(entry.kind, new Set(group.omit));
+        return !excluded.get(entry.kind).has(entry.offset);
+      });
+    }
+    if (scan.length || groups.size) {
       // Less common fields still work with the same exact-value semantics, reading the relevant chunks.
       const filtered = [];
       for (let start = 0; start < candidates.length; start += manifest.chunk_size * 4) {
@@ -258,7 +318,8 @@ export class Collection {
           const row = rows[index];
           const fields = { ...row.data, id: row.id, scope: row.scope, system: row.system, systems: row.systems,
             evidence_category: row.evidence_category };
-          if (scan.every(([parts, expected]) => readValues(fields, parts).some(value => normalized(value) === expected))) {
+          if (scan.every(([parts, expected]) => readValues(fields, parts).some(value => normalized(value) === expected))
+              && matchesReports(fields, groups)) {
             filtered.push(batch[index]);
           }
         }
@@ -271,22 +332,66 @@ export class Collection {
     }
     const results = await Promise.all(candidates.slice(offset, offset + limit)
       .map(entry => this.chunkItem("records", entry.kind, entry.offset)));
-    return { schema_version: 1, collection: kind || null, query, filters: where, offset, limit, total: candidates.length, results };
+    return { schema_version: same.length || audience ? 2 : 1, ...(audience ? { audience } : {}),
+      ...(same.length || audience ? { same, data_revision: manifest.data_revision } : {}),
+      collection: kind || null, query, filters: where, offset, limit, total: candidates.length, results: results.map(row => this.project(row, audience, membership?.contract)) };
   }
 
-  list(kind, { query = "", where = [], limit = 30, offset = 0, reader = false, sort = "", order = "asc" } = {}) {
-    return this.resultSet(query, { kind, where, limit, offset, reader, sort, order });
+  list(kind, { query = "", where = [], same = [], limit = 30, offset = 0, reader = false, sort = "", order = "asc", audience } = {}) {
+    return this.resultSet(query, { kind, where, same, limit, offset, reader, sort, order, audience });
   }
 
-  async search(query, { kind = null, limit = 20, offset = 0, reader = false } = {}) {
+  async search(query, { kind = null, limit = 20, offset = 0, reader = false, audience } = {}) {
+    const result = await this.searchReferences(query, { kind, limit, offset, reader, audience });
+    if (!audience) return result;
+    const rows = result.results;
+    let answer;
+    if (result.variant) {
+      const branch = result.variant;
+      answer = { state: branch.status, statement: branch.outcome, subject: branch.name,
+        supports: branch.sources || [], checks: branch.result_checks || {} };
+    } else if (["item_acquisition", "playable_music"].includes(result.intent)) {
+      answer = { state: "catalog", total: result.total, supports: rows.map(row => ({ kind: row.kind, id: row.id,
+        reports: row.data.acquisition_report_ids || [], source_id: row.data.playback?.source_id || null })) };
+    } else {
+      const senses = rows.filter(row => row.kind === "glossary");
+      const alternatives = senses.filter(row => normalized(row.title) === normalized(senses[0]?.title));
+      answer = alternatives.length > 1 || (result.intent === "definition" && result.total > 1)
+        ? { state: "ambiguous", senses: alternatives.map(row => ({ id: row.id, sense: row.data.sense })) }
+        : { state: result.total ? "references" : "no_matching_evidence" };
+    }
+    return { ...result, answer };
+  }
+
+  async searchReferences(query, { kind, limit, offset, reader, audience }) {
+    optionBounds(query, [], limit, offset);
     const normalizedQuery = phrase(query);
     const terms = new Set(normalizedQuery.split(" "));
+    const manifest = await this.manifest();
+    const routes = manifest.query_routes ? await this.load(manifest.query_routes) : [];
+    for (const rule of routes) {
+      if ((kind && kind !== rule.kind) || !rule.conditions.every(pattern => new RegExp(pattern).test(normalizedQuery))) continue;
+      let subject;
+      if (rule.subjects) {
+        const matches = Object.keys(rule.subjects).filter(name => (" " + normalizedQuery + " ").includes(" " + phrase(name) + " "));
+        const whole = matches.filter(name => !matches.some(other => other !== name && (" " + phrase(other) + " ").includes(" " + phrase(name) + " ")));
+        if (whole.length !== 1 || rule.subjects[whole[0]].length !== 1) continue;
+        subject = rule.subjects[whole[0]][0];
+      }
+      const result = await this.list(rule.kind, { where: subject ? subject.where || ["id=" + subject.id] : rule.where, limit, offset, audience });
+      const answer = { ...result, query, intent: rule.intent };
+      if (subject?.variant && result.results.length) {
+        answer.variant = result.results[0].data.variants.find(branch => branch.name === subject.variant);
+        answer.results = [{ ...result.results[0], summary: answer.variant.outcome }];
+      }
+      return answer;
+    }
     if ((!kind || kind === "rewards") && (terms.has("quest") || terms.has("quests"))
         && (terms.has("reward") || terms.has("rewards"))) {
       const stat = terms.has("ap") || (terms.has("ability") && terms.has("points")) ? "AP"
         : terms.has("exp") || terms.has("experience") ? "EXP" : null;
       if (stat) {
-        const result = await this.list("rewards", { where: ["acquisition=quest", `payouts.stat=${stat}`], limit, offset });
+        const result = await this.list("rewards", { where: ["acquisition=quest", `payouts.stat=${stat}`], limit, offset, audience });
         return { ...result, query };
       }
     }
@@ -295,7 +400,7 @@ export class Collection {
       if (research) {
         const actions = /\b(?:tasks|checks)\b/.test(research[1]);
         const where = actions ? ["kind=task"] : ["kind=question", "status=open"];
-        const result = await this.resultSet(research[2], { kind: "research", where, limit, offset, openOnly: actions });
+        const result = await this.resultSet(research[2], { kind: "research", where, limit, offset, openOnly: actions, audience });
         return { ...result, query };
       }
     }
@@ -306,10 +411,10 @@ export class Collection {
       for (const [name, info] of Object.entries(manifest.collections)) {
         if ([name, info.label].some(label => [...new Set(phrase(label).split(" "))].sort().join(" ") === subject)) {
           const where = reader && name === "items" ? ["inventory_kind=inventory"] : [];
-          return { ...await this.list(name, { limit, offset, where }), query };
+          return { ...await this.list(name, { limit, offset, where, audience }), query };
         }
       }
     }
-    return this.resultSet(query, { kind, limit, offset, readerSearch: reader });
+    return this.resultSet(query, { kind, limit, offset, readerSearch: reader, audience });
   }
 }
