@@ -8,14 +8,88 @@ export function setSpriteFrame(crop, image, { width, height, canvas_width, canva
   Object.assign(image.style, { width: `${canvas_width}px`, height: `${canvas_height}px`, left: `${left}px`, top: `${top}px` });
 }
 
-for (const crop of document.querySelectorAll("[data-sprite-frame]")) {
-  const [width, height, canvas_width, canvas_height, left, top] = crop.dataset.spriteFrame.split(",").map(Number);
-  setSpriteFrame(crop, crop.querySelector("img"), { width, height, canvas_width, canvas_height, left, top });
+function setSpriteFrames(root) {
+  for (const crop of root.querySelectorAll("[data-sprite-frame]")) {
+    const [width, height, canvas_width, canvas_height, left, top] = crop.dataset.spriteFrame.split(",").map(Number);
+    setSpriteFrame(crop, crop.querySelector("img"), { width, height, canvas_width, canvas_height, left, top });
+  }
+}
+
+setSpriteFrames(document);
+
+export function liveCatalog(form, results, read) {
+  const status = document.createElement("p");
+  status.className = "sr-only";
+  status.setAttribute("role", "status");
+  form.after(status);
+  const query = form.elements.namedItem("q");
+  const clear = form.querySelector(".clear-filter");
+  const initiallyClearable = clear && !clear.hidden && !query.value;
+  let controller;
+  let timer;
+
+  function search(delay = 180) {
+    clearTimeout(timer);
+    controller?.abort();
+    const request = new AbortController();
+    controller = request;
+    const target = new URL(form.action);
+    target.search = new URLSearchParams([...new FormData(form)].filter(([, value]) => value.trim()));
+    if (clear) clear.hidden = !(initiallyClearable || query.value.trim());
+    timer = setTimeout(async () => {
+      results.setAttribute("aria-busy", "true");
+      try {
+        const content = await read(target, request.signal);
+        if (request.signal.aborted) return;
+        const left = results.querySelector(".table-wrap")?.scrollLeft || 0;
+        results.replaceChildren(...content.childNodes);
+        const table = results.querySelector(".table-wrap");
+        if (table) table.scrollLeft = left;
+        setSpriteFrames(results);
+        history.replaceState(history.state, "", target);
+        status.textContent = results.querySelector(".result-count")?.textContent || "No matching entries";
+      } catch {
+        if (!request.signal.aborted) status.textContent = "Search could not load. Try Search again.";
+      } finally {
+        if (!request.signal.aborted) results.removeAttribute("aria-busy");
+      }
+    }, delay);
+  }
+
+  query.addEventListener("input", event => { if (!event.isComposing) search(); });
+  query.addEventListener("compositionend", () => search());
+  form.addEventListener("change", event => { if (event.target instanceof HTMLSelectElement) search(0); });
+  form.addEventListener("submit", event => { event.preventDefault(); search(0); });
+}
+
+const localCatalog = document.querySelector("form[data-live-catalog]");
+if (localCatalog) {
+  const results = document.querySelector("[data-catalog-results]");
+  liveCatalog(localCatalog, results, async (url, signal) => {
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error("Catalog search failed");
+    const page = new DOMParser().parseFromString(await response.text(), "text/html");
+    return page.querySelector("[data-catalog-results]");
+  });
 }
 
 for (const gallery of document.querySelectorAll("[data-carousel]")) {
   const track = gallery.querySelector(".plate-track");
-  const slides = [...track.children];
+  const library = gallery.querySelector("[data-plate-library]");
+  const count = track.children.length;
+  const pool = [...track.children, ...(library?.content.children ?? [])];
+  for (let index = 0; index < count; index++) {
+    const random = index + Math.floor(Math.random() * (pool.length - index));
+    [pool[index], pool[random]] = [pool[random], pool[index]];
+  }
+  const slides = pool.slice(0, count);
+  for (const [index, slide] of slides.entries()) {
+    const image = slide.querySelector("img");
+    image.loading = index ? "lazy" : "eager";
+    image.fetchPriority = index ? "auto" : "high";
+  }
+  track.replaceChildren(...slides);
+  track.scrollLeft = 0;
   if (slides.length < 2) continue;
 
   const controls = gallery.querySelector(".plate-controls");

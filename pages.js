@@ -1,5 +1,5 @@
-import { Collection } from "./collection.js";
-import { setSpriteFrame } from "./reader.js";
+import { Collection, columnKey, tableView } from "./collection.js";
+import { liveCatalog, setSpriteFrame } from "./reader.js";
 
 const collection = new Collection();
 const base = new URL("./", import.meta.url);
@@ -7,6 +7,7 @@ const params = new URLSearchParams(location.search);
 const route = location.pathname.slice(base.pathname.length).split("/", 1)[0];
 const main = document.querySelector("main");
 const editorialKinds = new Set(["guides", "workflows", "research", "findings"]);
+const spriteKinds = new Set(["npcs", "monsters", "items", "equipment", "weapons", "armor", "accessories", "trinkets", "pets", "quests"]);
 
 function brandText(value) {
   return typeof value === "string" ? value.replace(/\bdark\s+ages\b/gi, "DarkAges") : value;
@@ -18,6 +19,10 @@ function readerText(row, value) {
 
 function isOpenQuestions(where) {
   return where.includes("kind=question") && where.includes("status=open");
+}
+
+function timelineLabel(where) {
+  return where.includes("timeline_type=community") ? "Community Records" : "Official Posts";
 }
 
 function element(tag, text, className) {
@@ -54,8 +59,8 @@ function setHeader(title, intro, crumbs = []) {
   main.replaceChildren(trail, header);
 }
 
-function number(key, fallback, min, max) {
-  const value = params.has(key) ? Number(params.get(key)) : fallback;
+function number(key, fallback, min, max, values = params) {
+  const value = values.has(key) ? Number(values.get(key)) : fallback;
   if (!Number.isInteger(value) || value < min || value > max) throw new Error(`Choose a ${key} between ${min} and ${max}.`);
   return value;
 }
@@ -86,7 +91,7 @@ function resultName(row, placeholder = false) {
     const styling = artwork.artwork_type === "scene" ? "thumbnail scene-thumbnail" : "thumbnail";
     const image = element("img", null, styling);
     Object.assign(image, { src: artwork.image, alt: "", loading: "lazy", decoding: "async" });
-    if (artwork.frame && ["pets", "archive-sources"].includes(row.kind)) {
+    if (artwork.frame) {
       const frame = artwork.frame;
       const slot = element("span", null, "sprite-slot");
       const crop = element("span", null, "sprite-crop");
@@ -183,9 +188,11 @@ function compactCell(text) {
   return details;
 }
 
-function makeTable(kind, rows, manifest, sprites = false) {
-  const [first, columns] = sprites ? manifest.sprite_table : manifest.tables[kind];
-  const title = sprites ? "Game Sprites" : collectionLabel(manifest, kind);
+function makeTable(kind, rows, manifest, where, options) {
+  const view = tableView(manifest, kind, where);
+  const [first, columns] = view.definition;
+  const title = view.name === "sprites" ? "Game Sprites" : view.name === "questions" && isOpenQuestions(where) ? "Open Questions"
+    : view.name === "tasks" ? "Research Tasks" : kind === "timeline" ? timelineLabel(where) : collectionLabel(manifest, kind);
   const container = element("div", null, "table-wrap");
   container.tabIndex = 0;
   container.setAttribute("role", "region");
@@ -194,19 +201,29 @@ function makeTable(kind, rows, manifest, sprites = false) {
   table.dataset.collection = kind;
   const head = table.createTHead();
   const headers = head.insertRow();
-  for (const title of [first, ...columns.map(([label]) => label)]) {
-    const cell = element("th", title);
+  for (const [key, label] of [["title", first], ...columns.map(([label]) => [columnKey(label), label])]) {
+    const cell = element("th");
     cell.scope = "col";
+    if (options) {
+      const active = options.sort === key;
+      const order = active && options.order !== "desc" ? "desc" : "asc";
+      const control = link(label, local("collection/", { ...options, sort: key, order }));
+      control.className = "sort-link";
+      control.setAttribute("aria-label", label);
+      cell.append(control);
+      if (active) cell.setAttribute("aria-sort", options.order === "desc" ? "descending" : "ascending");
+    } else cell.textContent = label;
     headers.append(cell);
   }
   table.createCaption().replaceWith(element("caption", title, "sr-only"));
   const groups = new Map();
+  const groupedQuests = kind === "quests" && !options?.sort;
   for (const row of rows) {
-    const stage = kind === "quests" ? row.data.stage || "unknown" : "";
+    const stage = groupedQuests ? row.data.stage || "unknown" : "";
     if (!groups.has(stage)) groups.set(stage, []);
     groups.get(stage).push(row);
   }
-  const stages = kind === "quests" ? Object.entries(manifest.quest_stages || { unknown: "Quests" }) : [["", ""]];
+  const stages = groupedQuests ? Object.entries(manifest.quest_stages || { unknown: "Quests" }) : [["", ""]];
   for (const [stage, label] of stages) {
     if (!groups.has(stage)) continue;
     const body = table.createTBody();
@@ -222,7 +239,7 @@ function makeTable(kind, rows, manifest, sprites = false) {
       const tr = body.insertRow();
       const heading = element("th");
       heading.scope = "row";
-      heading.append(resultName(row, kind === "pets"));
+      heading.append(resultName(row, spriteKinds.has(kind)));
       tr.append(heading);
       for (const [, fields, style] of columns) {
         tr.insertCell().append(compactCell(tableValue(row, fields, style, manifest.reader_values || {})));
@@ -233,19 +250,23 @@ function makeTable(kind, rows, manifest, sprites = false) {
   return container;
 }
 
-function topicDirectory(rows, untitled) {
-  const topics = new Map();
+function topicDirectory(rows, untitled, manifest) {
+  const sections = new Map();
   for (const row of rows) {
     const topic = row.data.topic_title || untitled;
-    if (!topics.has(topic)) topics.set(topic, []);
-    topics.get(topic).push(row);
-  }
-  const directory = element("div", null, "directory-grid");
-  for (const [topic, guides] of topics) {
     const title = brandText(topic).replace(/\b\w[\w'-]*/g, (word, index) =>
       index && /^(a|an|and|for|in|of|on|or|the|to)$/i.test(word) ? word : word[0].toUpperCase() + word.slice(1));
-    const group = element("section", null, "link-group");
+    const grouping = row.data.reader_section === "play" ? manifest.guide_sections?.[row.data.topic] : null;
+    const [parent, child] = grouping || [title, ""];
+    if (!sections.has(parent)) sections.set(parent, new Map());
+    const topics = sections.get(parent);
+    if (!topics.has(child)) topics.set(child, []);
+    topics.get(child).push(row);
+  }
+  function guideLinks(guides) {
     const entries = element("ul", null, "link-list");
+    const priority = new Map((manifest.guide_first || []).map((id, index) => [id, index]));
+    guides.sort((a, b) => (priority.get(a.id) ?? priority.size) - (priority.get(b.id) ?? priority.size));
     for (const row of guides) {
       const item = element("li");
       item.append(resultName(row));
@@ -263,16 +284,29 @@ function topicDirectory(rows, untitled) {
       }
       entries.append(item);
     }
-    group.append(element("h2", title), entries);
+    return entries;
+  }
+  const directory = element("div", null, "guide-directory");
+  const rank = (title) => title === "Getting Started" ? 0 : title === "Playing DarkAges" ? 1 : 2;
+  for (const [title, groups] of [...sections].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))) {
+    const group = element("section", null, "guide-section");
+    group.append(element("h2", title));
+    for (const [subtitle, guides] of groups) {
+      const links = guideLinks(guides);
+      if (subtitle) {
+        const child = element("section");
+        child.append(element("h3", subtitle), links);
+        group.append(child);
+      } else group.append(links);
+    }
     directory.append(group);
   }
   return directory;
 }
 
-function groupedResults(rows, manifest, tableOnly, where) {
+function groupedResults(rows, manifest, tableOnly, where, options) {
   if (!rows.length) return element("p", "No entries match. Try a shorter phrase or change the filters.");
-  if (rows[0].kind === "research" && isOpenQuestions(where)) return topicDirectory(rows, "Other Questions");
-  if (tableOnly && rows[0].kind === "guides") return topicDirectory(rows, "Other Guides");
+  if (tableOnly && rows[0].kind === "guides") return topicDirectory(rows, "Other Guides", manifest);
   const groups = new Map();
   for (const row of rows) {
     if (!groups.has(row.kind)) groups.set(row.kind, []);
@@ -280,8 +314,8 @@ function groupedResults(rows, manifest, tableOnly, where) {
   }
   const content = document.createDocumentFragment();
   for (const [kind, items] of groups) {
-    const sprites = kind === "archive-sources" && where.includes(manifest.sprite_filter);
-    const results = manifest.tables?.[kind] ? makeTable(kind, items, manifest, sprites) : compactResults(items);
+    const useTable = manifest.tables?.[kind] && (tableOnly || kind !== "glossary");
+    const results = useTable ? makeTable(kind, items, manifest, where, tableOnly ? options : null) : compactResults(items);
     if (tableOnly) content.append(results);
     else {
       const section = element("section", null, "result-group");
@@ -331,7 +365,7 @@ function showResults(container, response, manifest, path, options) {
     criteria.append(link("Open Filtered Collection", local("collection/", { kind: response.collection, where: response.filters })));
     container.append(criteria);
   }
-  container.append(groupedResults(response.results, manifest, isTable, response.filters));
+  container.append(groupedResults(response.results, manifest, isTable, response.filters, { ...options, limit }));
 }
 
 function resultArea() {
@@ -344,7 +378,7 @@ function resultArea() {
   return area;
 }
 
-function filterForm(kind, title, definition, query, where, defaults = []) {
+function filterForm(kind, title, definition, { query, where, sort, order, limit }, defaults = []) {
   const form = element("form", null, "filter-form");
   form.action = local("collection/");
   form.setAttribute("role", "search");
@@ -373,6 +407,11 @@ function filterForm(kind, title, definition, query, where, defaults = []) {
   }
   const used = new Set();
   hidden("kind", kind);
+  hidden("limit", limit);
+  if (sort) {
+    hidden("sort", sort);
+    hidden("order", order);
+  }
   control("filter-query", `Search ${title}`, "q", query);
   for (const [field, [title, choices]] of Object.entries(definition)) {
     const match = where.findIndex(value => value.startsWith(`${field}=`));
@@ -381,11 +420,10 @@ function filterForm(kind, title, definition, query, where, defaults = []) {
   }
   for (const [index, filter] of where.entries()) if (!used.has(index)) hidden("where", filter);
   form.append(element("button", "Search"));
-  if (query || where.some(value => !defaults.includes(value))) {
-    const clear = link("Clear", local("collection/", { kind, where: defaults }));
-    clear.className = "clear-filter";
-    form.append(clear);
-  }
+  const clear = link("Clear", local("collection/", { kind, where: defaults }));
+  clear.className = "clear-filter";
+  clear.hidden = !(query || sort || where.some(value => !defaults.includes(value)));
+  form.append(clear);
   return form;
 }
 
@@ -402,29 +440,63 @@ async function searchPage() {
   showResults(area, response, manifest, "search/", { q: query, kind });
 }
 
+function collectionState(parameters, manifest, kind) {
+  const query = (parameters.get("q") || "").trim();
+  const where = parameters.get("kind") === "workflows" ? [] : parameters.getAll("where");
+  for (const [name, value] of parameters) {
+    if (parameters.get("kind") !== "workflows" && name.startsWith("filter.") && value.trim()) where.push(`${name.slice(7)}=${value.trim()}`);
+  }
+  const defaultFilter = manifest.browse_defaults?.[kind] || (kind === "events" ? manifest.event_filter : null);
+  if (defaultFilter && !where.some(value => value.startsWith(defaultFilter.split("=", 1)[0] + "="))) where.push(defaultFilter);
+  const table = tableView(manifest, kind, where);
+  const [defaultSort, defaultOrder] = manifest.browse_default_sorts?.[kind] || ["", "asc"];
+  const requestedSort = parameters.get("sort") || defaultSort;
+  const sort = table && ["title", ...table.definition[1].map(([label]) => columnKey(label))].includes(requestedSort) ? requestedSort : "";
+  const order = (parameters.get("order") || defaultOrder) === "desc" ? "desc" : "asc";
+  const limit = number("limit", manifest.browse_page_sizes?.[kind] || 30, 1, 100, parameters);
+  const offset = number("offset", 0, 0, 5_000_000, parameters);
+  return { query, where, sort, order, limit, offset };
+}
+
+function petNavigation(where) {
+  const guide = element("details", null, "catalog-guide");
+  const next = element("p");
+  next.append(link("Read the complete Pet Guide", local("entry/", { kind: "guides", id: "guide:pets" })));
+  guide.append(element("summary", "Pet Guide"), element("p", "Summon a companion from its item or equip a pet in your weapon slot. The two lists show how to get each pet and its documented requirements."), next);
+  const nav = element("nav", null, "catalog-tabs");
+  nav.setAttribute("aria-label", "Pet types");
+  const type = where.find(value => value.startsWith("pet_types=")) || "";
+  for (const [label, filter] of [["All Pets", ""], ["Summonable Pets", "pet_types=summonable"], ["Equippable Pets", "pet_types=equippable"]]) {
+    const tab = link(label, local("collection/", { kind: "pets", where: filter }));
+    if (type === filter) tab.setAttribute("aria-current", "page");
+    nav.append(tab);
+  }
+  main.append(guide, nav);
+}
+
 async function collectionPage() {
   const requestedKind = params.get("kind");
   const kind = requestedKind === "workflows" ? "guides" : requestedKind;
   if (!kind) return;
-  const query = (params.get("q") || "").trim();
-  const where = requestedKind === "workflows" ? [] : params.getAll("where");
-  for (const [name, value] of params) if (requestedKind !== "workflows" && name.startsWith("filter.") && value.trim()) where.push(`${name.slice(7)}=${value.trim()}`);
   const manifest = await collection.manifest();
   await collection.collectionInfo(kind);
-  if (kind === "events" && manifest.event_filter && !where.some(value => value.startsWith("activity="))) where.push(manifest.event_filter);
+  const state = collectionState(params, manifest, kind);
+  const { query, where } = state;
   const sprites = kind === "archive-sources" && where.includes(manifest.sprite_filter);
   const title = kind === "research" && isOpenQuestions(where) ? "Open Questions"
-    : kind === "research" && where.includes("kind=task") ? "Research Tasks" : sprites ? "Game Sprites" : collectionLabel(manifest, kind);
-  setHeader(title, "", [["Collection Index", local("collection/")]]);
-  if (kind === "pets") {
-    const links = element("ul", null, "related-inline");
-    for (const [label, values] of [["All Pets", {}], ["Summonable Pets", { where: "pet_types=summonable" }],
-      ["Equippable Pets", { where: "pet_types=equippable" }], ["Pet Guide", { kind: "guides", id: "guide:pets" }]]) {
-      const item = element("li");
-      item.append(link(label, values.id ? local("entry/", values) : local("collection/", { kind, ...values })));
-      links.append(item);
+    : kind === "research" && where.includes("kind=task") ? "Research Tasks" : sprites ? "Game Sprites"
+    : kind === "timeline" ? timelineLabel(where) : collectionLabel(manifest, kind);
+  setHeader(title, "", [["Index", local("collection/")]]);
+  if (kind === "pets") petNavigation(where);
+  if (kind === "timeline") {
+    const nav = element("nav", null, "catalog-tabs");
+    nav.setAttribute("aria-label", "History timeline");
+    for (const [label, key] of [["Official Posts", "official"], ["Community Records", "community"]]) {
+      const tab = link(label, local("collection/", { kind, where: `timeline_type=${key}` }));
+      if (label === title) tab.setAttribute("aria-current", "page");
+      nav.append(tab);
     }
-    main.append(links);
+    main.append(nav);
   }
   if (kind === "quests") {
     const links = element("ul", null, "related-inline");
@@ -435,14 +507,28 @@ async function collectionPage() {
     }
     main.append(links);
   }
-  const defaults = where.filter(value => [manifest.sprite_filter, manifest.event_filter].includes(value));
+  const defaults = where.filter(value => [manifest.sprite_filter, manifest.event_filter, manifest.browse_defaults?.[kind],
+    "kind=question", "status=open", "kind=task"].includes(value)
+    || /^(stage|pet_types|timeline_type)=/.test(value));
   const filters = sprites ? manifest.sprite_filters : kind === "pets" ? {} : manifest.filters[kind];
-  main.append(filterForm(kind, title, filters || {}, query, where, defaults));
+  const form = filterForm(kind, title, filters || {}, state, defaults);
+  main.append(form);
   const area = resultArea();
-  const defaultLimit = sprites ? 100 : manifest.browse_page_sizes?.[kind] || 30;
-  const response = await collection.list(kind, { query, where, reader: true, limit: number("limit", defaultLimit, 1, 100),
-    offset: number("offset", 0, 0, 5_000_000) });
-  showResults(area, response, manifest, "collection/", { kind, q: query, where });
+  async function render(state, target) {
+    const response = await collection.list(kind, { ...state, reader: true });
+    showResults(target, response, manifest, "collection/", { kind, q: state.query, where: state.where,
+      sort: state.sort, order: state.sort ? state.order : "" });
+  }
+  await render(state, area);
+  if (manifest.tables?.[kind]) {
+    liveCatalog(form, area, async url => {
+      const content = document.createDocumentFragment();
+      await render(collectionState(url.searchParams, manifest, kind), content);
+      return content;
+    });
+    const input = form.elements.namedItem("q");
+    if (input.value.trim() !== state.query) input.dispatchEvent(new Event("input"));
+  }
 }
 
 function savedSource(row) {
@@ -508,12 +594,21 @@ async function entryPage() {
     addEventListener("pagehide", () => URL.revokeObjectURL(href), { once: true });
     article.append(download, " · ", link("Read entry", row.url), pre);
   } else {
-    const intro = ["workflows", "library-works"].includes(kind) ? "" : row.summary || row.data.definition;
+    const intro = kind === "timeline" ? [tableValue(row, "date", "date") || "Date unlisted", row.data.author, row.data.category].filter(Boolean).join(" · ")
+      : ["workflows", "library-works"].includes(kind) ? "" : row.summary || row.data.definition;
     setHeader(readerText(row, row.title), readerText(row, intro), crumbs);
     // The builder writes this fragment with the same HTML-escaping renderer as the local website.
     article.innerHTML = await collection.article(kind, id);
     const source = savedSource(row);
     if (source) article.prepend(source);
+    if (kind === "timeline" && row.data.post_archive_id) {
+      const posted = await collection.readSource(row.data.post_archive_id);
+      if (posted) {
+        const archive = element("section", null, "published-post");
+        archive.append(element("h2", "Saved Post"), element("pre", posted));
+        article.prepend(archive);
+      }
+    }
   }
   main.append(article);
   if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();

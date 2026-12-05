@@ -11,6 +11,26 @@ function phrase(value) {
   return (normalized(value).replace(/\bdarkages\b/g, "dark ages").match(/[\p{L}\p{N}]+/gu) || []).join(" ");
 }
 
+export function tableView(manifest, kind, where) {
+  for (const [name, [owner, conditions, definition]] of Object.entries(manifest.table_variants || {})) {
+    if (kind === owner && conditions.every(filter => where.includes(filter))) return { name, definition };
+  }
+  if (kind === "archive-sources" && where.includes(manifest.sprite_filter)) return { name: "sprites", definition: manifest.sprite_table };
+  return manifest.tables?.[kind] ? { name: kind, definition: manifest.tables[kind] } : null;
+}
+
+export function columnKey(label) {
+  return label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
+function tableOffsets(index, query, sort, order) {
+  const ranking = Object.hasOwn(index.sort, sort) ? index.sort[sort] : null;
+  const positions = ranking ? ranking[0] : index.search.map((_, position) => position);
+  const sorted = ranking && order === "desc" ? [...positions.slice(0, ranking[1]).reverse(), ...positions.slice(ranking[1])] : positions;
+  const terms = [...new Set(phrase(query).split(" ").filter(Boolean))].map(word => new RegExp(`(?:^| )${word}`, "u"));
+  return sorted.filter(position => terms.every(term => term.test(index.search[position])));
+}
+
 function bucketFor(value, buckets) {
   let hash = 2166136261;
   for (const char of value) hash = Math.imul(hash ^ char.codePointAt(0), 16777619);
@@ -184,7 +204,7 @@ export class Collection {
     return { matching, scan };
   }
 
-  async resultSet(query, { kind, where = [], limit, offset, openOnly = false, reader = false }) {
+  async resultSet(query, { kind, where = [], limit, offset, openOnly = false, reader = false, sort = "", order = "asc" }) {
     optionBounds(query, where, limit, offset);
     const manifest = await this.manifest();
     const info = kind ? await this.collectionInfo(kind) : null;
@@ -196,7 +216,13 @@ export class Collection {
       matching = new Set(matching === null ? allowed : allowed.filter(index => matching.has(index)));
     }
     let candidates;
-    if (query.trim()) {
+    const table = reader && tableView(manifest, kind, where);
+    const indexedTable = table && manifest.table_indexes?.includes(table.name);
+    const sortedTable = indexedTable && sort && ["title", ...table.definition[1].map(column => columnKey(column[0]))].includes(sort);
+    if (indexedTable && (query.trim() || sortedTable)) {
+      const index = await this.load(`tables/${table.name}.json.gz`);
+      candidates = tableOffsets(index, query, sortedTable ? sort : "", order).map(offset => ({ kind, offset }));
+    } else if (query.trim()) {
       const ranks = await this.rank(query, manifest, kind, reader);
       candidates = [...ranks.values()].sort((a, b) => b.score - a.score || a.kind.localeCompare(b.kind) || a.offset - b.offset);
     } else if (info) {
@@ -223,7 +249,7 @@ export class Collection {
       }
       candidates = filtered;
     }
-    if (reader && manifest.reader_order?.[kind]) {
+    if (reader && !sortedTable && manifest.reader_order?.[kind]) {
       const order = new Map(manifest.reader_order[kind].map((position, rank) => [position, rank]));
       candidates.sort((a, b) => order.get(a.offset) - order.get(b.offset));
     }
@@ -232,8 +258,8 @@ export class Collection {
     return { schema_version: 1, collection: kind || null, query, filters: where, offset, limit, total: candidates.length, results };
   }
 
-  list(kind, { query = "", where = [], limit = 30, offset = 0, reader = false } = {}) {
-    return this.resultSet(query, { kind, where, limit, offset, reader });
+  list(kind, { query = "", where = [], limit = 30, offset = 0, reader = false, sort = "", order = "asc" } = {}) {
+    return this.resultSet(query, { kind, where, limit, offset, reader, sort, order });
   }
 
   async search(query, { kind = null, limit = 20, offset = 0 } = {}) {
