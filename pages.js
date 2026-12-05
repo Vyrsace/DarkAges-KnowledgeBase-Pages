@@ -1,13 +1,13 @@
-import { Collection, columnKey, tableView } from "./collection.js";
+import { Collection, columnKey, tableSortKey, tableView } from "./collection.js";
 import { enablePageFind, liveCatalog, setSpriteFrame, setSpriteFrames } from "./reader.js";
 
 const collection = new Collection();
 const base = new URL("./", import.meta.url);
 const params = new URLSearchParams(location.search);
-const route = location.pathname.slice(base.pathname.length).split("/", 1)[0];
+const [route, subsection] = location.pathname.slice(base.pathname.length).split("/", 2);
 const main = document.querySelector("main");
 const editorialKinds = new Set(["guides", "workflows", "research", "findings"]);
-const spriteKinds = new Set(["npcs", "monsters", "items", "equipment", "weapons", "armor", "accessories", "trinkets", "pets", "quests"]);
+const spriteKinds = new Set(["npcs", "monsters", "items", "equipment", "weapons", "armor", "accessories", "trinkets", "pets", "quests", "spells", "skills"]);
 
 function brandText(value) {
   return typeof value === "string" ? value.replace(/\bdark\s+ages\b/gi, "DarkAges") : value;
@@ -25,12 +25,15 @@ function isOpenQuestions(where) {
   return where.includes("kind=question") && where.includes("status=open");
 }
 
-function timelineLabel(where) {
-  return where.includes("timeline_type=community") ? "Community Records" : "Official Posts";
+function itemReportLabel(where) {
+  if (where.includes("catalog_review=drop-report-only")) return "Unmatched Drop Reports";
+  return where.includes("catalog_review=market-only") ? "Market Names to Check" : "Item Reports";
 }
 
-function itemReportLabel(where) {
-  return where.includes("catalog_review=drop-report-only") ? "Unmatched Drop Reports" : "Item Reports";
+function readerFilterView(kind, where, manifest) {
+  const views = manifest.reader_filter_views?.[kind] || {};
+  const filter = where.find(value => Object.hasOwn(views, value));
+  return filter ? { filter, ...views[filter] } : null;
 }
 
 function element(tag, text, className) {
@@ -96,7 +99,7 @@ function collectionLabel(manifest, kind) {
   return manifest.reader_labels?.[kind] || manifest.collections[kind].label;
 }
 
-function resultName(row, placeholder = false) {
+function resultName(row, placeholder = false, title = readerTitle(row)) {
   const name = element("span", null, "table-name");
   const artwork = row.illustration || row.subject_illustrations?.[0];
   if (artwork) {
@@ -115,10 +118,10 @@ function resultName(row, placeholder = false) {
   } else if (placeholder) {
     const box = element("span", "◇", "sprite-slot sprite-placeholder");
     box.setAttribute("role", "img");
-    box.setAttribute("aria-label", "Sprite unavailable");
+    box.setAttribute("aria-label", ["spells", "skills"].includes(row.kind) ? "Icon unavailable" : "Sprite unavailable");
     name.append(box);
   }
-  name.append(link(readerTitle(row), row.url));
+  name.append(link(title, row.url));
   return name;
 }
 
@@ -200,14 +203,54 @@ function compactCell(text) {
   return details;
 }
 
-function makeTable(kind, rows, manifest, where, options) {
+function optionsCell(values, title) {
+  if (!values.length) return compactCell("");
+  if (values.length === 1) return document.createTextNode(String(values[0]));
+  const details = element("details", null, "cell-options");
+  const summary = element("summary", "Multiple");
+  summary.setAttribute("aria-label", `Multiple ways to get ${title}`);
+  const options = element("ul");
+  options.setAttribute("role", "list");
+  options.append(...values.map(value => element("li", String(value))));
+  details.append(summary, options);
+  return details;
+}
+
+function legendLine(text, display, identity) {
+  const badge = link(text, local("entry/", { kind: "legend-marks", id: identity }));
+  badge.className = "legend-line";
+  badge.dataset.color = (display.sample_color || display.color || "white").toLowerCase();
+  return badge;
+}
+
+function legendRewards(marks) {
+  if (!marks?.length) return compactCell("");
+  if (marks.length === 1) {
+    const [mark] = marks;
+    return legendLine(mark.text, mark.display, mark.id);
+  }
+  const details = element("details", null, "cell-options legend-options");
+  const list = element("ul", null, "legend-rewards");
+  list.setAttribute("role", "list");
+  for (const mark of marks) {
+    const item = element("li");
+    item.append(legendLine(mark.text, mark.display, mark.id));
+    list.append(item);
+  }
+  details.append(element("summary", "Multiple"), list);
+  return details;
+}
+
+function makeTable(kind, rows, manifest, where, options, caption) {
   const view = tableView(manifest, kind, where);
   const [first, definitions] = view.definition;
   const columns = [["title", first], ...definitions.map(([label, ...fields]) => [columnKey(label), label, ...fields])];
-  if (view.name === "questions") columns.unshift(columns.splice(1, 1)[0]);
-  const title = view.name === "sprites" ? "Game Sprites" : view.name === "questions" && isOpenQuestions(where) ? "Open Questions"
+  if (view.name === "questions" || view.name === "timeline") columns.unshift(columns.splice(1, 1)[0]);
+  const defaultTitle = view.name === "sprites" ? "Sprites" : view.name === "questions" && isOpenQuestions(where) ? "Open Questions"
     : view.name === "tasks" ? "Task Queue" : view.name === "item-reports" ? itemReportLabel(where)
-    : kind === "timeline" ? timelineLabel(where) : collectionLabel(manifest, kind);
+    : collectionLabel(manifest, kind);
+  const title = caption || readerFilterView(kind, where, manifest)?.title || defaultTitle;
+  const nameField = manifest.table_name_fields?.[view.name];
   const container = element("div", null, "table-wrap");
   container.tabIndex = 0;
   container.setAttribute("role", "region");
@@ -217,10 +260,10 @@ function makeTable(kind, rows, manifest, where, options) {
   table.dataset.tableView = view.name;
   const head = table.createTHead();
   const headers = head.insertRow();
-  for (const [key, label] of columns) {
+  for (const [key, label, , style] of columns) {
     const cell = element("th");
     cell.scope = "col";
-    if (options) {
+    if (options && style !== "audio") {
       const active = options.sort === key;
       const order = active && options.order !== "desc" ? "desc" : "asc";
       const control = link(label, local("collection/", { ...options, sort: key, order }));
@@ -232,35 +275,30 @@ function makeTable(kind, rows, manifest, where, options) {
     headers.append(cell);
   }
   table.createCaption().replaceWith(element("caption", title, "sr-only"));
-  const groups = new Map();
-  const groupedQuests = kind === "quests" && where.some(value => value.startsWith("stage="));
+  const body = table.createTBody();
   for (const row of rows) {
-    const stage = groupedQuests ? row.data.stage || "unknown" : "";
-    if (!groups.has(stage)) groups.set(stage, []);
-    groups.get(stage).push(row);
-  }
-  const stages = groupedQuests ? Object.entries(manifest.quest_stages || { unknown: "Quests" }) : [["", ""]];
-  for (const [stage, label] of stages) {
-    if (!groups.has(stage)) continue;
-    const body = table.createTBody();
-    if (label) {
-      const band = body.insertRow();
-      band.className = "catalog-band";
-      const heading = element("th", label);
-      heading.scope = "rowgroup";
-      heading.colSpan = columns.length;
-      band.append(heading);
-    }
-    for (const row of groups.get(stage)) {
-      const tr = body.insertRow();
-      for (const [key, , fields, style] of columns) {
-        if (key === "title") {
-          const heading = element("th");
-          heading.scope = "row";
-          heading.append(resultName(row, spriteKinds.has(kind)));
-          tr.append(heading);
-        } else tr.insertCell().append(compactCell(tableValue(row, fields, style, manifest.reader_values || {})));
-      }
+    const tr = body.insertRow();
+    for (const [key, , fields, style] of columns) {
+      if (key === "title") {
+        const heading = element("th");
+        heading.scope = "row";
+        const name = nameField ? columnValues(row, nameField)[0] : undefined;
+        heading.append(kind === "legend-marks" ? legendLine(name || readerTitle(row), row.data.display || {}, row.id)
+          : resultName(row, spriteKinds.has(kind), name));
+        tr.append(heading);
+      } else if (style === "audio") {
+        const cell = tr.insertCell();
+        if (row.data.playback?.file) {
+          const player = element("audio", null, "table-player");
+          Object.assign(player, { controls: true, preload: "none", src: row.data.playback.file });
+          player.setAttribute("aria-label", row.title);
+          cell.append(player);
+        } else cell.textContent = "—";
+      } else if (style === "legend") {
+        tr.insertCell().append(legendRewards(row.data.legend_marks));
+      } else if (style === "list") {
+        tr.insertCell().append(optionsCell(columnValues(row, fields), readerTitle(row)));
+      } else tr.insertCell().append(compactCell(tableValue(row, fields, style, manifest.reader_values || {})));
     }
   }
   container.append(table);
@@ -286,18 +324,6 @@ function topicDirectory(rows, untitled, manifest) {
     for (const row of guides) {
       const item = element("li");
       item.append(resultName(row));
-      const tasks = row.links.filter(link => link.rel === "workflow");
-      if (tasks.length) {
-        const details = element("details", null, "guide-tasks");
-        const entries = element("ul", null, "link-list");
-        for (const task of tasks) {
-          const step = element("li");
-          step.append(link(brandText(task.title), task.url));
-          entries.append(step);
-        }
-        details.append(element("summary", "Tasks"), entries);
-        item.append(details);
-      }
       entries.append(item);
     }
     return entries;
@@ -342,12 +368,7 @@ function groupedResults(rows, manifest, tableOnly, where, options) {
   return content;
 }
 
-function showResults(container, response, manifest, path, options) {
-  const total = response.total.toLocaleString("en-US");
-  const isTable = path === "collection/";
-  const count = isTable && response.results.length
-    ? `Showing ${(response.offset + 1).toLocaleString("en-US")}–${(response.offset + response.results.length).toLocaleString("en-US")} of ${total}`
-    : `${total} matching entries`;
+function resultToolbar(response, path, options, count, anchor = "") {
   const toolbar = element("div", null, "results-toolbar");
   toolbar.append(element("p", count, "result-count"));
   const offset = response.offset;
@@ -362,14 +383,23 @@ function showResults(container, response, manifest, path, options) {
         unavailable.setAttribute("aria-disabled", "true");
         navigation.append(unavailable);
       } else {
-        const control = link(label, local(path, { ...options, limit, offset: target }));
+        const control = link(label, local(path, { ...options, limit, offset: target }) + anchor);
         control.rel = rel;
         navigation.append(control);
       }
     }
     toolbar.append(navigation);
   }
-  container.replaceChildren(toolbar);
+  return toolbar;
+}
+
+function showResults(container, response, manifest, path, options) {
+  const total = response.total.toLocaleString("en-US");
+  const isTable = path === "collection/";
+  const count = isTable && response.results.length
+    ? `Showing ${(response.offset + 1).toLocaleString("en-US")}–${(response.offset + response.results.length).toLocaleString("en-US")} of ${total}`
+    : `${total} matching entries`;
+  container.replaceChildren(resultToolbar(response, path, options, count));
   if (path === "search/" && response.filters.length) {
     const labels = response.filters.map(criterion => {
       const [field, ...rest] = criterion.split("=");
@@ -381,7 +411,7 @@ function showResults(container, response, manifest, path, options) {
     criteria.append(link("Open Filtered Collection", local("collection/", { kind: response.collection, where: response.filters })));
     container.append(criteria);
   }
-  container.append(groupedResults(response.results, manifest, isTable, response.filters, { ...options, limit }));
+  container.append(groupedResults(response.results, manifest, isTable, response.filters, { ...options, limit: response.limit }));
 }
 
 function resultArea() {
@@ -456,6 +486,77 @@ async function searchPage() {
   showResults(area, response, manifest, "search/", { q: query, kind });
 }
 
+async function evidencePage() {
+  const kind = params.get("kind");
+  const id = params.get("id");
+  if (kind || id) {
+    const crumbs = [["Research Desk", local("research/")], ["Evidence", local("research/evidence/")]];
+    setHeader("Evidence", "", crumbs);
+    const row = kind && id ? await collection.get(kind, id) : null;
+    if (!row) throw new Error("This evidence entry is unavailable.");
+    const title = readerTitle(row);
+    const body = await collection.evidence(kind, id);
+    setHeader(`Evidence for ${title}`, "", crumbs);
+    const article = element("article", null, "article");
+    const back = element("p");
+    back.append(link(`Back to ${title}`, row.url + (body ? "#evidence" : "")));
+    article.append(back);
+    const details = element("div");
+    // Evidence fragments use the same escaping and link handling as the local reader.
+    if (body) details.innerHTML = body;
+    else details.append(element("p", "No evidence is listed for this entry."));
+    article.append(details);
+    main.append(article);
+    return;
+  }
+
+  const query = (params.get("q") || "").trim();
+  if (!query) return;
+  if (query.length > 400) throw new Error("Search terms must be 400 characters or fewer.");
+  main.querySelector("input[name=q]").value = query;
+  const area = main.querySelector("[data-evidence-results]");
+  const loading = element("p", "Loading results…");
+  loading.setAttribute("role", "status");
+  area.append(loading);
+  const limit = number("limit", 20, 1, 100);
+  const offset = number("offset", 0, 0, 5_000_000);
+  const [manifest, result] = await Promise.all([collection.manifest(), collection.search(query, { limit, offset, reader: true })]);
+  area.replaceChildren(resultToolbar(result, "research/evidence/", { q: query }, `${result.total.toLocaleString("en-US")} results`));
+  if (!result.results.length) {
+    area.append(element("p", "No entries match. Try a shorter title or phrase."));
+    return;
+  }
+  const wrap = element("div", null, "table-wrap");
+  wrap.tabIndex = 0;
+  wrap.setAttribute("role", "region");
+  wrap.setAttribute("aria-label", "Evidence search results");
+  const table = element("table", null, "catalog-table");
+  const headings = table.createTHead().insertRow();
+  for (const name of ["Entry", "Collection", "Evidence"]) {
+    const header = element("th", name);
+    header.scope = "col";
+    headings.append(header);
+  }
+  const rows = table.createTBody();
+  for (const row of result.results) {
+    const title = readerTitle(row);
+    const tr = rows.insertRow();
+    const item = element("th");
+    item.scope = "row";
+    item.append(link(title, row.url));
+    tr.append(item);
+    tr.insertCell().textContent = collectionLabel(manifest, row.kind);
+    const action = tr.insertCell();
+    if (row.evidence_url) {
+      const control = link("Evidence", row.evidence_url);
+      control.setAttribute("aria-label", `Evidence for ${title}`);
+      action.append(control);
+    } else action.textContent = "—";
+  }
+  wrap.append(table);
+  area.append(wrap);
+}
+
 function collectionState(parameters, manifest, kind) {
   const query = (parameters.get("q") || "").trim();
   const where = parameters.get("kind") === "workflows" ? [] : parameters.getAll("where");
@@ -464,15 +565,16 @@ function collectionState(parameters, manifest, kind) {
   }
   const defaultFilter = manifest.browse_defaults?.[kind] || (kind === "events" ? manifest.event_filter : null);
   if (defaultFilter && !where.some(value => value.startsWith(defaultFilter.split("=", 1)[0] + "="))) where.push(defaultFilter);
+  if (kind === "library-works" && !where.includes("reader_available=true")) where.push("reader_available=true");
   const table = tableView(manifest, kind, where);
   const defaults = manifest.browse_default_sorts;
   const [defaultSort, defaultOrder] = defaults?.[table?.name] || defaults?.[kind] || ["", "asc"];
-  const requestedSort = parameters.get("sort") || defaultSort;
+  const requestedSort = tableSortKey(manifest, kind, parameters.get("sort") || defaultSort);
   const sort = table && ["title", ...table.definition[1].map(([label]) => columnKey(label))].includes(requestedSort) ? requestedSort : "";
   const order = (parameters.get("order") || defaultOrder) === "desc" ? "desc" : "asc";
   const limit = number("limit", manifest.browse_page_sizes?.[kind] || 30, 1, 100, parameters);
   const offset = number("offset", 0, 0, 5_000_000, parameters);
-  return { query, where, sort, order, limit, offset };
+  return { query, where, sort, order, limit, offset, pageGroup: parameters.get("page_group") || "pre-master" };
 }
 
 function petNavigation(where) {
@@ -491,6 +593,57 @@ function petNavigation(where) {
   main.append(guide, nav);
 }
 
+function filterNavigation(kind, { query, where, sort, order, limit }, { field, choices, marker, label, reset = [] }) {
+  const nav = element("nav", null, "catalog-tabs ability-tabs");
+  nav.dataset[marker] = "";
+  nav.setAttribute("aria-label", label);
+  const prefix = field + "=";
+  const selected = (where.find(value => value.startsWith(prefix)) || "").toLowerCase();
+  const shared = where.filter(value => ![prefix, ...reset].some(item => value.startsWith(item)));
+  for (const [value, caption] of [["", "All"], ...choices]) {
+    const condition = value ? prefix + value : "";
+    const filters = condition ? [...shared, condition] : shared;
+    const tab = link(caption, local("collection/", { kind, q: query, where: filters, sort, order: sort ? order : "", limit }));
+    if (selected === condition.toLowerCase()) tab.setAttribute("aria-current", "page");
+    nav.append(tab);
+  }
+  main.append(nav);
+}
+
+async function renderQuestTables(state, manifest, target) {
+  const { groups, group_field: groupField } = manifest.quest_catalog;
+  const options = { kind: "quests", where: state.where, q: state.query, sort: state.sort,
+    order: state.sort ? state.order : "", limit: state.limit };
+  const results = await Promise.all(groups.map(([group]) => collection.list("quests", {
+    ...state, where: [...state.where, `${groupField}=${group}`],
+    offset: state.pageGroup === group ? state.offset : 0, reader: true,
+  })));
+  const sections = [];
+  const navigation = element("nav", null, "quest-jump");
+  navigation.setAttribute("aria-label", "Quest progression");
+  const formatCount = value => value.toLocaleString("en-US");
+  for (const [index, [group, title]] of groups.entries()) {
+    const result = results[index];
+    if (!result.results.length) continue;
+    const caption = `${title} Quests`;
+    const section = element("section", null, "quest-group");
+    section.id = `quests-${group}`;
+    const destination = element("a", title);
+    destination.href = `#${section.id}`;
+    navigation.append(destination);
+    const heading = element("h2", caption);
+    heading.id = `${section.id}-heading`;
+    section.setAttribute("aria-labelledby", heading.id);
+    const count = `Showing ${formatCount(result.offset + 1)}–${formatCount(result.offset + result.results.length)} of ${formatCount(result.total)}`;
+    section.append(heading,
+      resultToolbar(result, "collection/", { ...options, page_group: group }, count, `#${section.id}`),
+      makeTable("quests", result.results, manifest, state.where, options, caption));
+    sections.push(section);
+  }
+  if (sections.length > 1) sections.unshift(navigation);
+  target.replaceChildren(...(sections.length ? sections : [element("p", "No entries match. Try a shorter phrase or change the filters.")]));
+}
+
 async function collectionPage() {
   const requestedKind = params.get("kind");
   const kind = requestedKind === "workflows" ? "guides" : requestedKind;
@@ -500,39 +653,65 @@ async function collectionPage() {
   const state = collectionState(params, manifest, kind);
   const { query, where } = state;
   const sprites = kind === "archive-sources" && where.includes(manifest.sprite_filter);
-  const title = kind === "research" && isOpenQuestions(where) ? "Open Questions"
-    : kind === "research" && where.includes("kind=task") ? "Task Queue" : sprites ? "Game Sprites"
+  const preset = readerFilterView(kind, where, manifest);
+  const defaultTitle = kind === "research" && isOpenQuestions(where) ? "Open Questions"
+    : kind === "research" && where.includes("kind=task") ? "Task Queue" : sprites ? "Sprites"
     : kind === "items" && where.includes("inventory_kind=unresolved") ? itemReportLabel(where)
-    : kind === "timeline" ? timelineLabel(where) : collectionLabel(manifest, kind);
-  setHeader(title, "", [["Index", local("collection/")]]);
+    : collectionLabel(manifest, kind);
+  const title = preset?.title || defaultTitle;
+  const view = tableView(manifest, kind, where)?.name || kind;
+  const abilityTabs = manifest.ability_tabs;
+  const abilityView = abilityTabs?.collections.includes(kind);
+  const questView = kind === "quests" && manifest.quest_catalog;
+  const legendView = kind === "legend-marks" && manifest.legend_catalog;
+  const section = preset?.section || (kind === "library-works" ? "library" : manifest.community_collections?.includes(kind) ? "community" : null);
+  const crumbs = questView ? [["Play DarkAges", local("play/")]] : abilityView || legendView ? [["Explore", local("world/")]]
+    : kind === "timeline" ? [["History", local("history/")]]
+    : section ? [[human(section), local(section + "/")]] : [["Index", local("collection/")]];
+  setHeader(title, preset?.intro || manifest.reader_intros?.[view] || "", crumbs);
   if (kind === "pets") petNavigation(where);
+  if (abilityView || questView) {
+    const { field, paths } = questView || abilityTabs;
+    const label = `${kind === "quests" ? "Quest" : kind === "spells" ? "Spell" : "Skill"} classes`;
+    filterNavigation(kind, state, { field, choices: paths.map(path => [path, path]), marker: questView ? "questTabs" : "abilityTabs", label });
+  }
+  if (legendView) {
+    filterNavigation(kind, state, { field: legendView.field, choices: legendView.categories, marker: "legendTabs",
+      label: "Legend mark categories", reset: ["subcategory="] });
+  }
+  const related = [...(manifest.reader_links?.[kind] || []), ...(preset?.links || [])];
+  if (related.length) {
+    const links = element("ul", null, "related-inline");
+    for (const [label, target, filters] of related) {
+      const item = element("li");
+      item.append(link(label, local("collection/", filters ? { kind: target, where: filters } : { kind: target })));
+      links.append(item);
+    }
+    main.append(links);
+  }
   if (kind === "timeline") {
     const nav = element("nav", null, "catalog-tabs");
     nav.setAttribute("aria-label", "History timeline");
     for (const [label, key] of [["Official Posts", "official"], ["Community Records", "community"]]) {
       const tab = link(label, local("collection/", { kind, where: `timeline_type=${key}` }));
-      if (label === title) tab.setAttribute("aria-current", "page");
+      if (where.includes(`timeline_type=${key}`)) tab.setAttribute("aria-current", "page");
       nav.append(tab);
     }
     main.append(nav);
   }
-  if (kind === "quests") {
-    const links = element("ul", null, "related-inline");
-    for (const [stage, label] of [["", "All Quests"], ...Object.entries(manifest.quest_stages || {})]) {
-      const item = element("li");
-      item.append(link(label, local("collection/", { kind, q: query, where: stage ? `stage=${stage}` : [] })));
-      links.append(item);
-    }
-    main.append(links);
-  }
   const defaults = where.filter(value => [manifest.sprite_filter, manifest.event_filter, manifest.browse_defaults?.[kind],
-    "kind=question", "status=open", "kind=task"].includes(value)
-    || /^(stage|pet_types|timeline_type)=/.test(value));
-  const filters = sprites ? manifest.sprite_filters : kind === "pets" ? {} : manifest.filters[kind];
+    "kind=question", "status=open", "kind=task", "reader_available=true"].includes(value)
+    || value === preset?.filter || /^(stage|pet_types|timeline_type|categories)=/.test(value)
+    || (abilityView && value.startsWith(abilityTabs.field + "="))
+    || (questView && value.startsWith(questView.field + "="))
+    || (legendView && value.startsWith(legendView.field + "=")));
+  const hideFilters = kind === "pets" || (legendView && !where.includes(`${legendView.field}=${legendView.class_category}`));
+  const filters = sprites ? manifest.sprite_filters : hideFilters ? {} : manifest.filters[kind];
   const form = filterForm(kind, title, filters || {}, state, defaults);
   main.append(form);
   const area = resultArea();
   async function render(state, target) {
+    if (questView) return renderQuestTables(state, manifest, target);
     const response = await collection.list(kind, { ...state, reader: true });
     showResults(target, response, manifest, "collection/", { kind, q: state.query, where: state.where,
       sort: state.sort, order: state.sort ? state.order : "" });
@@ -584,8 +763,107 @@ function savedSource(row) {
       const audio = element("audio");
       Object.assign(audio, { src: copy.url, controls: true, preload: "none" });
       section.append(audio);
+    } else if (copy.kind === "video") {
+      const video = element("video", null, "work-film");
+      Object.assign(video, { src: copy.url, controls: true, preload: "none" });
+      section.append(video);
     }
     section.append(link("Open Saved File", copy.url));
+  }
+  return section;
+}
+
+function readingBlocks(blocks) {
+  const body = element("div", null, "work-text");
+  for (const block of blocks) {
+    if (block.kind === "text") body.append(element("p", block.text));
+    else if (block.kind === "image") {
+      const picture = element("img", null, "work-image");
+      Object.assign(picture, { src: block.file, alt: block.alt, decoding: "async" });
+      body.append(picture);
+    }
+  }
+  return body;
+}
+
+async function workReader(row) {
+  const editions = row.data.reading_editions;
+  if (!editions?.length) return null;
+  const editionNumber = Math.min(number("edition", 1, 1, 10_000), editions.length);
+  const edition = editions[editionNumber - 1];
+  const pageNumber = Math.min(number("page", 1, 1, 10_000), edition.pages.length);
+  const current = edition.pages[pageNumber - 1];
+  const section = element("section", null, "work-reader");
+  section.id = "read-work";
+  section.setAttribute("aria-label", "Saved work");
+  const address = (edition, page = 1) => local("entry/", { kind: row.kind, id: row.id, edition, page }) + "#read-work";
+  if (editions.length > 1) {
+    const chooser = element("nav", null, "work-editions");
+    chooser.setAttribute("aria-label", "Editions");
+    editions.forEach((option, index) => {
+      const tab = link(option.label, address(index + 1));
+      if (index + 1 === editionNumber) tab.setAttribute("aria-current", "page");
+      chooser.append(tab);
+    });
+    section.append(chooser);
+  }
+  if (edition.pages.length > 1) {
+    const pagination = element("nav", null, "work-pagination");
+    pagination.setAttribute("aria-label", "Pages");
+    const controls = element("div");
+    if (pageNumber > 1) controls.append(link("Previous Page", address(editionNumber, pageNumber - 1)));
+    if (pageNumber < edition.pages.length) controls.append(link("Next Page", address(editionNumber, pageNumber + 1)));
+    pagination.append(element("span", `Page ${pageNumber} of ${edition.pages.length}`), controls);
+    section.append(pagination);
+  }
+  if (current.kind === "text") {
+    if (current.rendered_html) {
+      const body = element("div", null, "work-text work-markdown");
+      body.innerHTML = current.rendered_html;
+      section.append(body);
+      return section;
+    }
+    try {
+      let blocks = current.blocks;
+      if (!blocks?.length) {
+        const saved = await collection.readSource(current.source_id);
+        if (!saved) throw new Error("This edition is unavailable.");
+        blocks = saved.trim().split(/\n\s*\n/).map(text => ({ kind: "text", text }));
+      }
+      section.append(readingBlocks(blocks));
+    } catch (error) {
+      const status = element("p", error.message);
+      status.setAttribute("role", "status");
+      section.append(status);
+    }
+  } else if (current.kind === "audio") {
+    const player = element("audio", null, "work-player");
+    Object.assign(player, { src: current.file, controls: true, preload: "none" });
+    player.setAttribute("aria-label", row.title);
+    section.append(player);
+    if (current.rendered_midi) {
+      const note = element("p", "Audio rendered from the archived MIDI score. ", "group-intro");
+      if (current.midi_file) note.append(link("Download the MIDI Score", current.midi_file));
+      section.append(note);
+    }
+  } else if (current.kind === "video") {
+    const player = element("video", null, "work-film");
+    Object.assign(player, { src: current.file, controls: true, preload: "none" });
+    player.setAttribute("aria-label", row.title);
+    section.append(player);
+  } else if (current.kind === "image") {
+    const original = link("", current.file);
+    const picture = element("img", null, "work-image");
+    const preview = row.illustration?.source_id === current.source_id ? row.illustration.image : current.file;
+    Object.assign(picture, { src: preview, alt: row.title, decoding: "async" });
+    original.append(picture);
+    section.append(original);
+  } else if (current.kind === "document") {
+    const frame = element("iframe", null, "work-document");
+    Object.assign(frame, { title: row.title, src: current.file, loading: "lazy" });
+    const direct = element("p");
+    direct.append(link("Open PDF", current.file));
+    section.append(frame, direct);
   }
   return section;
 }
@@ -597,7 +875,12 @@ async function entryPage() {
   const manifest = await collection.manifest();
   const row = await collection.get(kind, id);
   if (!row) throw new Error("This entry is unavailable.");
-  const crumbs = [[collectionLabel(manifest, kind), local("collection/", { kind })]];
+  const roleView = kind === "player-roles" ? readerFilterView(kind, [`community_group=${row.data.community_group}`], manifest) : null;
+  const crumbs = [[roleView?.title || collectionLabel(manifest, kind),
+    local("collection/", roleView ? { kind, where: roleView.filter } : { kind })]];
+  if (manifest.community_collections?.includes(kind)) crumbs.unshift(["Community", local("community/")]);
+  if (manifest.ability_tabs?.collections.includes(kind) || kind === "legend-marks") crumbs.unshift(["Explore", local("world/")]);
+  if (kind === "quests") crumbs.unshift(["Play DarkAges", local("play/")]);
   const article = element("article", null, "article");
   if (params.get("format") === "json") {
     setHeader(`${readerTitle(row)} · Structured record`, "", crumbs);
@@ -619,13 +902,17 @@ async function entryPage() {
     if (kind === "guides") article.dataset.pageFindContent = "";
     // The builder writes this fragment with the same HTML-escaping renderer as the local website.
     article.innerHTML = await collection.article(kind, id);
+    if (kind === "library-works") {
+      const reading = await workReader(row);
+      if (reading) article.prepend(reading);
+    }
     const source = savedSource(row);
     if (source) article.prepend(source);
     if (kind === "timeline" && row.data.post_archive_id) {
       const posted = await collection.readSource(row.data.post_archive_id);
       if (posted) {
         const archive = element("section", null, "published-post");
-        archive.append(element("h2", "Saved Post"), element("pre", posted));
+        archive.append(element("h2", "Saved Post"), row.data.post_blocks?.length ? readingBlocks(row.data.post_blocks) : element("pre", posted));
         article.prepend(archive);
       }
     }
@@ -636,7 +923,8 @@ async function entryPage() {
   if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
 }
 
-const render = { search: searchPage, collection: collectionPage, entry: entryPage }[route];
+const render = route === "research" && subsection === "evidence" ? evidencePage
+  : { search: searchPage, collection: collectionPage, entry: entryPage }[route];
 if (render) render().catch(error => {
   const status = element("p", error.message, "measure-strip");
   status.setAttribute("role", "alert");

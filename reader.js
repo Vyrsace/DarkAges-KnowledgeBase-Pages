@@ -97,12 +97,47 @@ export function enablePageFind(root = document) {
 
 enablePageFind();
 
+const gallery = document.querySelector("[data-community-gallery]");
+if (gallery) {
+  const form = gallery.querySelector("form");
+  const input = form.querySelector("input");
+  const status = gallery.querySelector("[data-gallery-status]");
+  const fold = value => value.normalize("NFKD").replace(/\p{M}|['’]/gu, "").toLowerCase();
+  const sections = [...gallery.querySelectorAll("[data-gallery-section]")].map(section => ({
+    section,
+    jump: gallery.querySelector('a[href="#' + section.id + '"]'),
+    works: [...section.querySelectorAll("[data-gallery-work]")].map(work => [work, fold(work.dataset.galleryWork)])
+  }));
+
+  function filterGallery() {
+    const terms = fold(input.value).trim().split(/\s+/).filter(Boolean);
+    let count = 0;
+    for (const { section, jump, works } of sections) {
+      let visible = 0;
+      for (const [work, text] of works) {
+        work.hidden = !terms.every(term => text.includes(term));
+        if (!work.hidden) visible++;
+      }
+      jump.hidden = section.hidden = visible === 0;
+      count += visible;
+    }
+    const matches = count ? count + (count === 1 ? " work" : " works") : "No works match.";
+    status.textContent = terms.length ? matches : "";
+  }
+
+  form.hidden = false;
+  input.addEventListener("input", filterGallery);
+  form.addEventListener("submit", event => event.preventDefault());
+  filterGallery();
+}
+
 export function liveCatalog(form, results, read) {
   const status = document.createElement("p");
   status.className = "sr-only";
   status.setAttribute("role", "status");
   form.after(status);
   const query = form.elements.namedItem("q");
+  const catalogTabs = document.querySelectorAll("[data-ability-tabs] a, [data-quest-tabs] a, [data-legend-tabs] a");
   const clear = form.querySelector(".clear-filter");
   const initiallyClearable = clear && !clear.hidden && !query.value;
   let controller;
@@ -115,7 +150,13 @@ export function liveCatalog(form, results, read) {
     controller = request;
     const target = new URL(form.action);
     target.search = new URLSearchParams([...new FormData(form)].filter(([, value]) => value.trim()));
-    if (clear) clear.hidden = !(initiallyClearable || query.value.trim());
+    for (const tab of catalogTabs) {
+      const url = new URL(tab.href);
+      if (query.value.trim()) url.searchParams.set("q", query.value.trim());
+      else url.searchParams.delete("q");
+      tab.href = url;
+    }
+    if (clear) clear.hidden = !(initiallyClearable || query.value.trim() || [...target.searchParams.keys()].some(name => name.startsWith("filter.")));
     timer = setTimeout(async () => {
       results.setAttribute("aria-busy", "true");
       try {
@@ -136,8 +177,10 @@ export function liveCatalog(form, results, read) {
     }, delay);
   }
 
-  query.addEventListener("input", event => { if (!event.isComposing) search(); });
-  query.addEventListener("compositionend", () => search());
+  form.addEventListener("input", event => {
+    if (!event.isComposing && event.target instanceof HTMLInputElement) search();
+  });
+  form.addEventListener("compositionend", event => { if (event.target instanceof HTMLInputElement) search(); });
   form.addEventListener("change", event => { if (event.target instanceof HTMLSelectElement) search(0); });
   form.addEventListener("submit", event => { event.preventDefault(); search(0); });
 }

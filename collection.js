@@ -23,6 +23,10 @@ export function columnKey(label) {
   return label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
+export function tableSortKey(manifest, kind, key) {
+  return kind === "player-roles" && key === "player" && manifest.table_name_fields?.[kind] ? "title" : key;
+}
+
 function tableOffsets(index, query, sort, order) {
   const ranking = Object.hasOwn(index.sort, sort) ? index.sort[sort] : null;
   const positions = ranking ? ranking[0] : index.search.map((_, position) => position);
@@ -119,6 +123,12 @@ export class Collection {
     return offset < 0 ? null : this.chunkItem("articles", kind, offset);
   }
 
+  async evidence(kind, identity) {
+    const offset = await this.lookupOffset(kind, identity);
+    if (offset < 0 || !(await this.chunkItem("records", kind, offset)).evidence_url) return null;
+    return this.chunkItem("evidence", kind, offset);
+  }
+
   async readSource(identity) {
     const record = await this.get("archive-sources", identity);
     if (record?.data.saved_copy?.kind !== "text") return null;
@@ -207,6 +217,7 @@ export class Collection {
   async resultSet(query, { kind, where = [], limit, offset, openOnly = false, reader = false, sort = "", order = "asc", readerSearch = false }) {
     optionBounds(query, where, limit, offset);
     const manifest = await this.manifest();
+    sort = tableSortKey(manifest, kind, sort);
     const info = kind ? await this.collectionInfo(kind) : null;
     const conditions = where.map(parseFilter);
     let { matching, scan } = await this.indexedConditions(kind, conditions, manifest);
