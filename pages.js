@@ -1,5 +1,5 @@
 import { Collection, columnKey, tableSortKey, tableView } from "./collection.js";
-import { enablePageFind, liveCatalog, setSpriteFrame, setSpriteFrames } from "./reader.js";
+import { enablePageFind, liveCatalog, setSpriteFrame, setSpriteFrames, updateCatalogScrollHints } from "./reader.js";
 
 const collection = new Collection();
 const base = new URL("./", import.meta.url);
@@ -424,7 +424,7 @@ function resultArea() {
   return area;
 }
 
-function filterForm(kind, title, definition, { query, where, sort, order, limit }, defaults = []) {
+function filterForm(kind, title, definition, { query, where, sort, order, customSort, limit }, defaults = []) {
   const form = element("form", null, "filter-form");
   form.action = local("collection/");
   form.setAttribute("role", "search");
@@ -454,7 +454,7 @@ function filterForm(kind, title, definition, { query, where, sort, order, limit 
   const used = new Set();
   hidden("kind", kind);
   hidden("limit", limit);
-  if (sort) {
+  if (customSort) {
     hidden("sort", sort);
     hidden("order", order);
   }
@@ -468,7 +468,7 @@ function filterForm(kind, title, definition, { query, where, sort, order, limit 
   form.append(element("button", "Search"));
   const clear = link("Clear", local("collection/", { kind, where: defaults }));
   clear.className = "clear-filter";
-  clear.hidden = !(query || sort || where.some(value => !defaults.includes(value)));
+  clear.hidden = !(query || customSort || where.some(value => !defaults.includes(value)));
   form.append(clear);
   return form;
 }
@@ -572,9 +572,10 @@ function collectionState(parameters, manifest, kind) {
   const requestedSort = tableSortKey(manifest, kind, parameters.get("sort") || defaultSort);
   const sort = table && ["title", ...table.definition[1].map(([label]) => columnKey(label))].includes(requestedSort) ? requestedSort : "";
   const order = (parameters.get("order") || defaultOrder) === "desc" ? "desc" : "asc";
+  const customSort = Boolean(sort && (sort !== defaultSort || order !== defaultOrder));
   const limit = number("limit", manifest.browse_page_sizes?.[kind] || 30, 1, 100, parameters);
   const offset = number("offset", 0, 0, 5_000_000, parameters);
-  return { query, where, sort, order, limit, offset, pageGroup: parameters.get("page_group") || "pre-master" };
+  return { query, where, sort, order, customSort, limit, offset, pageGroup: parameters.get("page_group") || "pre-master" };
 }
 
 function petNavigation(where) {
@@ -717,6 +718,7 @@ async function collectionPage() {
       sort: state.sort, order: state.sort ? state.order : "" });
   }
   await render(state, area);
+  updateCatalogScrollHints(area);
   if (manifest.tables?.[kind]) {
     liveCatalog(form, area, async url => {
       const content = document.createDocumentFragment();

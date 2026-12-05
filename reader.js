@@ -17,6 +17,25 @@ export function setSpriteFrames(root) {
 
 setSpriteFrames(document);
 
+export function updateCatalogScrollHints(root = document) {
+  for (const table of root.querySelectorAll(".table-wrap > .catalog-table")) {
+    const wrap = table.parentElement;
+    const overflows = wrap.scrollWidth > wrap.clientWidth;
+    let hint = wrap.previousElementSibling;
+    if (!hint?.classList.contains("table-scroll-hint")) {
+      if (!overflows) continue;
+      hint = document.createElement("p");
+      hint.className = "table-scroll-hint";
+      hint.textContent = "Scroll sideways for more columns.";
+      wrap.before(hint);
+    }
+    hint.hidden = !overflows;
+  }
+}
+
+updateCatalogScrollHints();
+window.addEventListener("resize", () => updateCatalogScrollHints());
+
 export function enablePageFind(root = document) {
   const form = root.querySelector("[data-page-find]");
   const content = root.querySelector("[data-page-find-content]");
@@ -133,13 +152,12 @@ if (gallery) {
 
 export function liveCatalog(form, results, read) {
   const status = document.createElement("p");
-  status.className = "sr-only";
+  status.className = "catalog-search-status sr-only";
   status.setAttribute("role", "status");
   form.after(status);
-  const query = form.elements.namedItem("q");
   const catalogTabs = document.querySelectorAll("[data-ability-tabs] a, [data-quest-tabs] a, [data-legend-tabs] a");
   const clear = form.querySelector(".clear-filter");
-  const initiallyClearable = clear && !clear.hidden && !query.value;
+  const defaults = clear && new Set(new URL(clear.href).searchParams.getAll("where"));
   let controller;
   let timer;
 
@@ -150,13 +168,19 @@ export function liveCatalog(form, results, read) {
     controller = request;
     const target = new URL(form.action);
     target.search = new URLSearchParams([...new FormData(form)].filter(([, value]) => value.trim()));
+    const query = target.searchParams.get("q")?.trim();
     for (const tab of catalogTabs) {
       const url = new URL(tab.href);
-      if (query.value.trim()) url.searchParams.set("q", query.value.trim());
+      if (query) url.searchParams.set("q", query);
       else url.searchParams.delete("q");
       tab.href = url;
     }
-    if (clear) clear.hidden = !(initiallyClearable || query.value.trim() || [...target.searchParams.keys()].some(name => name.startsWith("filter.")));
+    if (clear) {
+      const hasFilters = [...target.searchParams].some(([name, value]) =>
+        (name === "where" && !defaults.has(value)) ||
+        (name.startsWith("filter.") && !defaults.has(`${name.slice(7)}=${value}`)));
+      clear.hidden = !(target.searchParams.has("q") || target.searchParams.has("sort") || hasFilters);
+    }
     timer = setTimeout(async () => {
       results.setAttribute("aria-busy", "true");
       try {
@@ -167,10 +191,15 @@ export function liveCatalog(form, results, read) {
         const table = results.querySelector(".table-wrap");
         if (table) table.scrollLeft = left;
         setSpriteFrames(results);
+        updateCatalogScrollHints(results);
         history.replaceState(history.state, "", target);
+        status.classList.add("sr-only");
         status.textContent = results.querySelector(".result-count")?.textContent || "No matching entries";
       } catch {
-        if (!request.signal.aborted) status.textContent = "Search could not load. Try Search again.";
+        if (!request.signal.aborted) {
+          status.classList.remove("sr-only");
+          status.textContent = "Search could not load. Showing previous results. Select Search to try again.";
+        }
       } finally {
         if (!request.signal.aborted) results.removeAttribute("aria-busy");
       }
@@ -211,13 +240,13 @@ for (const gallery of document.querySelectorAll("[data-carousel]")) {
     const copy = slide.cloneNode(true);
     copy.inert = true;
     copy.setAttribute("aria-hidden", "true");
-    copy.dataset.edgeCopy = "";
     return copy;
   });
   track.replaceChildren(edgeCopies[0], ...slides, edgeCopies[1]);
   setSpriteFrames(track);
 
   const controls = gallery.querySelector(".plate-controls");
+  const progress = gallery.querySelector("[data-plate-progress]");
   const status = gallery.querySelector("[data-plate-status]");
   let active = 1;
   let target = null;
@@ -228,19 +257,25 @@ for (const gallery of document.querySelectorAll("[data-carousel]")) {
   function showSlide() {
     for (const [index, slide] of slides.entries()) {
       const offscreen = index + 1 !== active;
+      if (offscreen && slide.contains(document.activeElement)) track.focus({ preventScroll: true });
       slide.inert = offscreen;
       if (offscreen) slide.setAttribute("aria-hidden", "true");
       else slide.removeAttribute("aria-hidden");
     }
-    status.textContent = `${slides[active - 1].querySelector("figcaption a").textContent}, ${active} of ${slides.length}`;
+    const position = `${active} of ${slides.length}`;
+    if (progress) progress.textContent = position;
+    status.textContent = `${slides[active - 1].querySelector(".plate-title").textContent}, ${position}`;
   }
 
   function settle() {
-    if (!track.clientWidth) return;
-    const position = Math.min(slides.length + 1, Math.max(0, Math.round(track.scrollLeft / track.clientWidth)));
-    active = position === 0 ? slides.length : position > slides.length ? 1 : position;
-    if (active !== position) track.scrollLeft = active * track.clientWidth;
+    const slotWidth = track.clientWidth;
+    if (!slotWidth) return;
+    const position = Math.min(slides.length + 1, Math.max(0, Math.round(track.scrollLeft / slotWidth)));
+    const next = position === 0 ? slides.length : position > slides.length ? 1 : position;
+    if (next !== position) track.scrollLeft = next * slotWidth;
     target = null;
+    if (next === active) return;
+    active = next;
     showSlide();
   }
 
@@ -249,24 +284,25 @@ for (const gallery of document.querySelectorAll("[data-carousel]")) {
     settleTimer = setTimeout(settle, 115);
   }
 
-  function move(direction) {
+  function move(direction, immediate) {
     const next = (target ?? active) + direction;
     if (next < 0 || next > slides.length + 1) return;
     target = next;
-    track.scrollTo({ left: target * track.clientWidth, behavior: motion.matches ? "instant" : "smooth" });
-    if (motion.matches) settle();
+    track.scrollTo({ left: target * track.clientWidth, behavior: immediate ? "instant" : "smooth" });
+    if (immediate) settle();
     else scheduleSettle();
   }
 
   track.scrollLeft = width;
   track.addEventListener("scroll", scheduleSettle, { passive: true });
   track.addEventListener("pointerdown", () => { target = null; }, { passive: true });
-  gallery.querySelector("[data-previous]").addEventListener("click", () => move(-1));
-  gallery.querySelector("[data-next]").addEventListener("click", () => move(1));
+  for (const [selector, direction] of [["[data-previous]", -1], ["[data-next]", 1]]) {
+    controls.querySelector(selector).addEventListener("click", event => move(direction, motion.matches || event.detail === 0));
+  }
   gallery.addEventListener("keydown", event => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    move(event.key === "ArrowLeft" ? -1 : 1);
+    move(event.key === "ArrowLeft" ? -1 : 1, true);
   });
   new ResizeObserver(() => {
     if (track.clientWidth === width) return;
@@ -309,7 +345,8 @@ for (const nav of document.querySelectorAll("[data-primary-menu]")) {
     });
     if (desktop) {
       item.addEventListener("pointerenter", event => {
-        if (hover.matches && event.pointerType === "mouse" && openItem !== item) show(item);
+        if (!hover.matches || event.pointerType !== "mouse" || openItem === item) return;
+        if (!openItem?.querySelector(".nav-dropdown").contains(document.activeElement)) show(item);
       });
       item.addEventListener("pointerleave", event => {
         if (event.pointerType === "mouse" && openItem === item && !item.contains(document.activeElement)) show(null);
