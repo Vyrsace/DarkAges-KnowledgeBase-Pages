@@ -1,5 +1,5 @@
 import { Collection, columnKey, tableView } from "./collection.js";
-import { liveCatalog, setSpriteFrame } from "./reader.js";
+import { enablePageFind, liveCatalog, setSpriteFrame, setSpriteFrames } from "./reader.js";
 
 const collection = new Collection();
 const base = new URL("./", import.meta.url);
@@ -17,12 +17,20 @@ function readerText(row, value) {
   return editorialKinds.has(row.kind) ? brandText(value) : value;
 }
 
+function readerTitle(row) {
+  return readerText(row, row.reader_title || row.title);
+}
+
 function isOpenQuestions(where) {
   return where.includes("kind=question") && where.includes("status=open");
 }
 
 function timelineLabel(where) {
   return where.includes("timeline_type=community") ? "Community Records" : "Official Posts";
+}
+
+function itemReportLabel(where) {
+  return where.includes("catalog_review=drop-report-only") ? "Unmatched Drop Reports" : "Item Reports";
 }
 
 function element(tag, text, className) {
@@ -47,7 +55,7 @@ function link(text, href) {
   return node;
 }
 
-function setHeader(title, intro, crumbs = []) {
+function setHeader(title, intro, crumbs = [], findOnPage = false) {
   document.title = `${title} · DarkAges Knowledge Base`;
   const trail = element("nav", null, "breadcrumbs");
   trail.setAttribute("aria-label", "Breadcrumb");
@@ -56,7 +64,11 @@ function setHeader(title, intro, crumbs = []) {
   const header = element("header", null, "page-heading");
   header.append(element("h1", title));
   if (intro) header.append(element("p", intro));
-  main.replaceChildren(trail, header);
+  const tools = element("div", null, "page-tools");
+  tools.append(trail);
+  const form = findOnPage && main.querySelector("[data-page-find]");
+  if (form) tools.append(form);
+  main.replaceChildren(tools, header);
 }
 
 function number(key, fallback, min, max, values = params) {
@@ -106,7 +118,7 @@ function resultName(row, placeholder = false) {
     box.setAttribute("aria-label", "Sprite unavailable");
     name.append(box);
   }
-  name.append(link(readerText(row, row.title), row.url));
+  name.append(link(readerTitle(row), row.url));
   return name;
 }
 
@@ -190,18 +202,22 @@ function compactCell(text) {
 
 function makeTable(kind, rows, manifest, where, options) {
   const view = tableView(manifest, kind, where);
-  const [first, columns] = view.definition;
+  const [first, definitions] = view.definition;
+  const columns = [["title", first], ...definitions.map(([label, ...fields]) => [columnKey(label), label, ...fields])];
+  if (view.name === "questions") columns.unshift(columns.splice(1, 1)[0]);
   const title = view.name === "sprites" ? "Game Sprites" : view.name === "questions" && isOpenQuestions(where) ? "Open Questions"
-    : view.name === "tasks" ? "Research Tasks" : kind === "timeline" ? timelineLabel(where) : collectionLabel(manifest, kind);
+    : view.name === "tasks" ? "Task Queue" : view.name === "item-reports" ? itemReportLabel(where)
+    : kind === "timeline" ? timelineLabel(where) : collectionLabel(manifest, kind);
   const container = element("div", null, "table-wrap");
   container.tabIndex = 0;
   container.setAttribute("role", "region");
   container.setAttribute("aria-label", `${title} table`);
   const table = element("table", null, "catalog-table");
   table.dataset.collection = kind;
+  table.dataset.tableView = view.name;
   const head = table.createTHead();
   const headers = head.insertRow();
-  for (const [key, label] of [["title", first], ...columns.map(([label]) => [columnKey(label), label])]) {
+  for (const [key, label] of columns) {
     const cell = element("th");
     cell.scope = "col";
     if (options) {
@@ -217,7 +233,7 @@ function makeTable(kind, rows, manifest, where, options) {
   }
   table.createCaption().replaceWith(element("caption", title, "sr-only"));
   const groups = new Map();
-  const groupedQuests = kind === "quests" && !options?.sort;
+  const groupedQuests = kind === "quests" && where.some(value => value.startsWith("stage="));
   for (const row of rows) {
     const stage = groupedQuests ? row.data.stage || "unknown" : "";
     if (!groups.has(stage)) groups.set(stage, []);
@@ -232,17 +248,18 @@ function makeTable(kind, rows, manifest, where, options) {
       band.className = "catalog-band";
       const heading = element("th", label);
       heading.scope = "rowgroup";
-      heading.colSpan = columns.length + 1;
+      heading.colSpan = columns.length;
       band.append(heading);
     }
     for (const row of groups.get(stage)) {
       const tr = body.insertRow();
-      const heading = element("th");
-      heading.scope = "row";
-      heading.append(resultName(row, spriteKinds.has(kind)));
-      tr.append(heading);
-      for (const [, fields, style] of columns) {
-        tr.insertCell().append(compactCell(tableValue(row, fields, style, manifest.reader_values || {})));
+      for (const [key, , fields, style] of columns) {
+        if (key === "title") {
+          const heading = element("th");
+          heading.scope = "row";
+          heading.append(resultName(row, spriteKinds.has(kind)));
+          tr.append(heading);
+        } else tr.insertCell().append(compactCell(tableValue(row, fields, style, manifest.reader_values || {})));
       }
     }
   }
@@ -265,8 +282,7 @@ function topicDirectory(rows, untitled, manifest) {
   }
   function guideLinks(guides) {
     const entries = element("ul", null, "link-list");
-    const priority = new Map((manifest.guide_first || []).map((id, index) => [id, index]));
-    guides.sort((a, b) => (priority.get(a.id) ?? priority.size) - (priority.get(b.id) ?? priority.size));
+    guides.sort((a, b) => readerTitle(a).localeCompare(readerTitle(b), "en", { sensitivity: "base" }));
     for (const row of guides) {
       const item = element("li");
       item.append(resultName(row));
@@ -436,7 +452,7 @@ async function searchPage() {
   const kind = params.get("kind");
   const limit = number("limit", 20, 1, 100);
   const offset = number("offset", 0, 0, 5_000_000);
-  const [manifest, response] = await Promise.all([collection.manifest(), collection.search(query, { kind, limit, offset })]);
+  const [manifest, response] = await Promise.all([collection.manifest(), collection.search(query, { kind, limit, offset, reader: true })]);
   showResults(area, response, manifest, "search/", { q: query, kind });
 }
 
@@ -449,7 +465,8 @@ function collectionState(parameters, manifest, kind) {
   const defaultFilter = manifest.browse_defaults?.[kind] || (kind === "events" ? manifest.event_filter : null);
   if (defaultFilter && !where.some(value => value.startsWith(defaultFilter.split("=", 1)[0] + "="))) where.push(defaultFilter);
   const table = tableView(manifest, kind, where);
-  const [defaultSort, defaultOrder] = manifest.browse_default_sorts?.[kind] || ["", "asc"];
+  const defaults = manifest.browse_default_sorts;
+  const [defaultSort, defaultOrder] = defaults?.[table?.name] || defaults?.[kind] || ["", "asc"];
   const requestedSort = parameters.get("sort") || defaultSort;
   const sort = table && ["title", ...table.definition[1].map(([label]) => columnKey(label))].includes(requestedSort) ? requestedSort : "";
   const order = (parameters.get("order") || defaultOrder) === "desc" ? "desc" : "asc";
@@ -484,7 +501,8 @@ async function collectionPage() {
   const { query, where } = state;
   const sprites = kind === "archive-sources" && where.includes(manifest.sprite_filter);
   const title = kind === "research" && isOpenQuestions(where) ? "Open Questions"
-    : kind === "research" && where.includes("kind=task") ? "Research Tasks" : sprites ? "Game Sprites"
+    : kind === "research" && where.includes("kind=task") ? "Task Queue" : sprites ? "Game Sprites"
+    : kind === "items" && where.includes("inventory_kind=unresolved") ? itemReportLabel(where)
     : kind === "timeline" ? timelineLabel(where) : collectionLabel(manifest, kind);
   setHeader(title, "", [["Index", local("collection/")]]);
   if (kind === "pets") petNavigation(where);
@@ -533,7 +551,7 @@ async function collectionPage() {
 
 function savedSource(row) {
   const copy = row.data.saved_copy;
-  if (!copy) return null;
+  if (!copy || (copy.kind === "image" && row.illustration)) return null;
   const section = element("section", null, "archive-copy");
   if (copy.kind === "text") {
     const details = element("details", null, "disclosure");
@@ -582,7 +600,7 @@ async function entryPage() {
   const crumbs = [[collectionLabel(manifest, kind), local("collection/", { kind })]];
   const article = element("article", null, "article");
   if (params.get("format") === "json") {
-    setHeader(`${readerText(row, row.title)} · Structured record`, "", crumbs);
+    setHeader(`${readerTitle(row)} · Structured record`, "", crumbs);
     const json = JSON.stringify(row, null, 2) + "\n";
     const code = element("code", json);
     const pre = element("pre");
@@ -594,9 +612,11 @@ async function entryPage() {
     addEventListener("pagehide", () => URL.revokeObjectURL(href), { once: true });
     article.append(download, " · ", link("Read entry", row.url), pre);
   } else {
-    const intro = kind === "timeline" ? [tableValue(row, "date", "date") || "Date unlisted", row.data.author, row.data.category].filter(Boolean).join(" · ")
+    const date = [row.data.date, row.data.date_end].filter(Boolean).map(formatDate).join(" – ");
+    const intro = kind === "timeline" ? [date || "Date unlisted", row.data.author, row.data.category].filter(Boolean).join(" · ")
       : ["workflows", "library-works"].includes(kind) ? "" : row.summary || row.data.definition;
-    setHeader(readerText(row, row.title), readerText(row, intro), crumbs);
+    setHeader(readerTitle(row), readerText(row, intro), crumbs, kind === "guides");
+    if (kind === "guides") article.dataset.pageFindContent = "";
     // The builder writes this fragment with the same HTML-escaping renderer as the local website.
     article.innerHTML = await collection.article(kind, id);
     const source = savedSource(row);
@@ -611,6 +631,8 @@ async function entryPage() {
     }
   }
   main.append(article);
+  setSpriteFrames(article);
+  enablePageFind(main);
   if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
 }
 

@@ -8,7 +8,7 @@ export function setSpriteFrame(crop, image, { width, height, canvas_width, canva
   Object.assign(image.style, { width: `${canvas_width}px`, height: `${canvas_height}px`, left: `${left}px`, top: `${top}px` });
 }
 
-function setSpriteFrames(root) {
+export function setSpriteFrames(root) {
   for (const crop of root.querySelectorAll("[data-sprite-frame]")) {
     const [width, height, canvas_width, canvas_height, left, top] = crop.dataset.spriteFrame.split(",").map(Number);
     setSpriteFrame(crop, crop.querySelector("img"), { width, height, canvas_width, canvas_height, left, top });
@@ -16,6 +16,86 @@ function setSpriteFrames(root) {
 }
 
 setSpriteFrames(document);
+
+export function enablePageFind(root = document) {
+  const form = root.querySelector("[data-page-find]");
+  const content = root.querySelector("[data-page-find-content]");
+  if (!form || !content || form.dataset.ready) return;
+  form.dataset.ready = "true";
+  form.hidden = false;
+  const input = form.querySelector("input");
+  const count = form.querySelector("[data-find-count]");
+  const previous = form.querySelector("[data-find-prev]");
+  const next = form.querySelector("[data-find-next]");
+  let marks = [], active = -1;
+
+  function showCount() {
+    count.textContent = marks.length ? (active < 0 ? marks.length + " matches" : (active + 1) + " of " + marks.length) : "No matches";
+  }
+
+  function find() {
+    const parents = new Set();
+    for (const mark of marks) {
+      parents.add(mark.parentNode);
+      mark.replaceWith(document.createTextNode(mark.textContent));
+    }
+    for (const parent of parents) parent.normalize();
+    marks = [];
+    active = -1;
+    const term = input.value.trim();
+    for (const control of [count, previous, next]) control.hidden = !term;
+    if (!term) {
+      count.textContent = "";
+      return;
+    }
+    const literal = Array.from(term, char => "\\^$.*+?()[]{}|".includes(char) ? "\\" + char : char).join("");
+    const pattern = new RegExp(literal, "giu");
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, {
+      acceptNode: node => node.parentElement.closest(".guide-contents, button, script, style, [aria-hidden='true']")
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+    });
+    const text = [];
+    while (walker.nextNode()) text.push(walker.currentNode);
+    for (const node of text) {
+      const matches = [...node.data.matchAll(pattern)];
+      if (!matches.length) continue;
+      const marked = document.createDocumentFragment();
+      let start = 0;
+      for (const match of matches) {
+        const span = document.createElement("mark");
+        span.className = "page-match";
+        span.textContent = match[0];
+        marked.append(node.data.slice(start, match.index), span);
+        start = match.index + match[0].length;
+        marks.push(span);
+      }
+      marked.append(node.data.slice(start));
+      node.replaceWith(marked);
+    }
+    previous.disabled = next.disabled = !marks.length;
+    showCount();
+  }
+
+  function jump(direction) {
+    if (!marks.length) return;
+    marks[active]?.removeAttribute("aria-current");
+    active = active < 0 ? (direction > 0 ? 0 : marks.length - 1) : (active + direction + marks.length) % marks.length;
+    const mark = marks[active];
+    mark.setAttribute("aria-current", "true");
+    for (let node = mark.parentElement; node && node !== content; node = node.parentElement) {
+      if (node instanceof HTMLDetailsElement) node.open = true;
+    }
+    mark.scrollIntoView({ block: "center", inline: "nearest" });
+    showCount();
+  }
+
+  input.addEventListener("input", find);
+  form.addEventListener("submit", event => { event.preventDefault(); jump(1); });
+  previous.addEventListener("click", () => jump(-1));
+  next.addEventListener("click", () => jump(1));
+}
+
+enablePageFind();
 
 export function liveCatalog(form, results, read) {
   const status = document.createElement("p");
@@ -75,46 +155,68 @@ if (localCatalog) {
 
 for (const gallery of document.querySelectorAll("[data-carousel]")) {
   const track = gallery.querySelector(".plate-track");
-  const library = gallery.querySelector("[data-plate-library]");
-  const count = track.children.length;
-  const pool = [...track.children, ...(library?.content.children ?? [])];
-  for (let index = 0; index < count; index++) {
-    const random = index + Math.floor(Math.random() * (pool.length - index));
-    [pool[index], pool[random]] = [pool[random], pool[index]];
-  }
-  const slides = pool.slice(0, count);
+  const slides = [...track.children];
+  if (slides.length < 2) continue;
+  const start = Math.floor(Math.random() * slides.length);
+  slides.push(...slides.splice(0, start));
   for (const [index, slide] of slides.entries()) {
     const image = slide.querySelector("img");
     image.loading = index ? "lazy" : "eager";
     image.fetchPriority = index ? "auto" : "high";
   }
-  track.replaceChildren(...slides);
-  track.scrollLeft = 0;
-  if (slides.length < 2) continue;
+  const edgeCopies = [slides.at(-1), slides[0]].map(slide => {
+    const copy = slide.cloneNode(true);
+    copy.inert = true;
+    copy.setAttribute("aria-hidden", "true");
+    copy.dataset.edgeCopy = "";
+    return copy;
+  });
+  track.replaceChildren(edgeCopies[0], ...slides, edgeCopies[1]);
+  setSpriteFrames(track);
 
   const controls = gallery.querySelector(".plate-controls");
   const status = gallery.querySelector("[data-plate-status]");
-  let active = 0;
+  let active = 1;
   let target = null;
+  let settleTimer;
+  let width = track.clientWidth;
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
 
-  function update(index) {
-    if (index === active && status.textContent) return;
-    active = index;
-    status.textContent = `${slides[active].querySelector("figcaption a").textContent}, ${active + 1} of ${slides.length}`;
+  function showSlide() {
+    for (const [index, slide] of slides.entries()) {
+      const offscreen = index + 1 !== active;
+      slide.inert = offscreen;
+      if (offscreen) slide.setAttribute("aria-hidden", "true");
+      else slide.removeAttribute("aria-hidden");
+    }
+    status.textContent = `${slides[active - 1].querySelector("figcaption a").textContent}, ${active} of ${slides.length}`;
+  }
+
+  function settle() {
+    if (!track.clientWidth) return;
+    const position = Math.min(slides.length + 1, Math.max(0, Math.round(track.scrollLeft / track.clientWidth)));
+    active = position === 0 ? slides.length : position > slides.length ? 1 : position;
+    if (active !== position) track.scrollLeft = active * track.clientWidth;
+    target = null;
+    showSlide();
+  }
+
+  function scheduleSettle() {
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(settle, 115);
   }
 
   function move(direction) {
-    target = ((target ?? active) + direction + slides.length) % slides.length;
+    const next = (target ?? active) + direction;
+    if (next < 0 || next > slides.length + 1) return;
+    target = next;
     track.scrollTo({ left: target * track.clientWidth, behavior: motion.matches ? "instant" : "smooth" });
-    update(target);
+    if (motion.matches) settle();
+    else scheduleSettle();
   }
 
-  track.addEventListener("scroll", () => {
-    const index = Math.min(slides.length - 1, Math.round(track.scrollLeft / track.clientWidth));
-    if (target === null || index === target) update(index);
-    if (index === target) target = null;
-  }, { passive: true });
+  track.scrollLeft = width;
+  track.addEventListener("scroll", scheduleSettle, { passive: true });
   track.addEventListener("pointerdown", () => { target = null; }, { passive: true });
   gallery.querySelector("[data-previous]").addEventListener("click", () => move(-1));
   gallery.querySelector("[data-next]").addEventListener("click", () => move(1));
@@ -123,9 +225,73 @@ for (const gallery of document.querySelectorAll("[data-carousel]")) {
     event.preventDefault();
     move(event.key === "ArrowLeft" ? -1 : 1);
   });
-  update(active);
+  new ResizeObserver(() => {
+    if (track.clientWidth === width) return;
+    clearTimeout(settleTimer);
+    width = track.clientWidth;
+    track.scrollLeft = active * width;
+    target = null;
+  }).observe(track);
+  showSlide();
   controls.hidden = false;
   track.classList.add("enhanced");
+}
+
+for (const nav of document.querySelectorAll("[data-primary-menu]")) {
+  let openItem = null;
+  const hover = matchMedia("(hover: hover) and (pointer: fine)");
+  const desktop = Boolean(nav.closest(".navigation"));
+
+  function show(item) {
+    if (openItem) {
+      openItem.querySelector("button").setAttribute("aria-expanded", "false");
+      openItem.querySelector(".nav-dropdown").hidden = true;
+    }
+    openItem = item;
+    if (openItem) {
+      openItem.querySelector("button").setAttribute("aria-expanded", "true");
+      openItem.querySelector(".nav-dropdown").hidden = false;
+    }
+  }
+
+  for (const item of nav.querySelectorAll("[data-nav-item]")) {
+    const button = item.querySelector("button");
+    button.hidden = false;
+    button.addEventListener("click", () => show(openItem === item ? null : item));
+    button.addEventListener("keydown", event => {
+      if (event.key !== "ArrowDown") return;
+      event.preventDefault();
+      if (openItem !== item) show(item);
+      item.querySelector(".nav-dropdown a")?.focus();
+    });
+    if (desktop) {
+      item.addEventListener("pointerenter", event => {
+        if (hover.matches && event.pointerType === "mouse" && openItem !== item) show(item);
+      });
+      item.addEventListener("pointerleave", event => {
+        if (event.pointerType === "mouse" && openItem === item && !item.contains(document.activeElement)) show(null);
+      });
+    }
+  }
+  nav.addEventListener("click", event => {
+    if (!event.target.closest("a[href]")) return;
+    show(null);
+    const menu = nav.closest(".mobile-menu");
+    if (menu) menu.open = false;
+  });
+  nav.addEventListener("focusout", event => {
+    if (openItem?.contains(event.target) && !openItem.contains(event.relatedTarget)) show(null);
+  });
+  nav.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !openItem) return;
+    event.stopPropagation();
+    const button = openItem.querySelector("button");
+    show(null);
+    button.focus();
+  });
+  document.addEventListener("pointerdown", event => {
+    if (openItem && !nav.contains(event.target)) show(null);
+  });
 }
 
 const menu = document.querySelector(".mobile-menu");

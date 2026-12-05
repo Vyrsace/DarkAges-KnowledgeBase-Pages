@@ -204,7 +204,7 @@ export class Collection {
     return { matching, scan };
   }
 
-  async resultSet(query, { kind, where = [], limit, offset, openOnly = false, reader = false, sort = "", order = "asc" }) {
+  async resultSet(query, { kind, where = [], limit, offset, openOnly = false, reader = false, sort = "", order = "asc", readerSearch = false }) {
     optionBounds(query, where, limit, offset);
     const manifest = await this.manifest();
     const info = kind ? await this.collectionInfo(kind) : null;
@@ -232,6 +232,11 @@ export class Collection {
       candidates = [];
     }
     if (matching !== null) candidates = candidates.filter(entry => matching.has(entry.offset));
+    if (readerSearch && candidates.some(entry => entry.kind === "items")) {
+      const { inventory_kind: kinds } = await this.load("filters/items.json.gz");
+      const listed = new Set(["inventory", "equipment", "weapon"].flatMap(kind => kinds?.[kind] || []));
+      candidates = candidates.filter(entry => entry.kind !== "items" || listed.has(entry.offset));
+    }
     if (scan.length) {
       // Less common fields still work with the same exact-value semantics, reading the relevant chunks.
       const filtered = [];
@@ -262,7 +267,7 @@ export class Collection {
     return this.resultSet(query, { kind, where, limit, offset, reader, sort, order });
   }
 
-  async search(query, { kind = null, limit = 20, offset = 0 } = {}) {
+  async search(query, { kind = null, limit = 20, offset = 0, reader = false } = {}) {
     const normalizedQuery = phrase(query);
     const terms = new Set(normalizedQuery.split(" "));
     if ((!kind || kind === "rewards") && (terms.has("quest") || terms.has("quests"))
@@ -289,10 +294,11 @@ export class Collection {
       const subject = [...terms].filter(word => !ignored.has(word)).sort().join(" ");
       for (const [name, info] of Object.entries(manifest.collections)) {
         if ([name, info.label].some(label => [...new Set(phrase(label).split(" "))].sort().join(" ") === subject)) {
-          return { ...await this.list(name, { limit, offset }), query };
+          const where = reader && name === "items" ? ["inventory_kind=inventory"] : [];
+          return { ...await this.list(name, { limit, offset, where }), query };
         }
       }
     }
-    return this.resultSet(query, { kind, limit, offset });
+    return this.resultSet(query, { kind, limit, offset, readerSearch: reader });
   }
 }
